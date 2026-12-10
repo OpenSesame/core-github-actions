@@ -10,21 +10,20 @@ file.
 
 ### Fixed
 
-- Composes `tf_validate_plan_single_root` 1.0.1 from the same commit, whose `terraform init` steps
-  run without `-upgrade` (HCSEC-2026-64). Each root now installs the provider versions in its
-  committed `.terraform.lock.hcl`. A root without a lock file still initializes and selects the
-  newest allowed versions, so commit one to pin providers.
+- Composes `tf_validate_plan_single_root` 1.0.1, whose `terraform init` steps run without
+  `-upgrade` (HCSEC-2026-64), so they use each root's committed `.terraform.lock.hcl` and fail if it
+  doesn't satisfy the constraints. Without a lock file, init still picks the newest allowed
+  versions, so commit one.
 
 ### Upgrading
 
-- Callers pin commit SHAs, so the fix reaches a caller only after it bumps its ref. Get the commit
-  with `git rev-list -n1 workflows/tf_validate_plan_env_roots/1.0.1`; inputs, secrets, permissions
-  and check names are unchanged from 1.0.0.
-- If earlier `-upgrade` runs applied providers newer than a committed lock file, plan fails with
-  "Resource instance managed by newer provider version". Run `terraform init -upgrade` in that root,
-  review the lock-file diff against the versions the last apply used, and commit
+- Callers get the fix only after bumping their pinned SHA to
+  `git rev-list -n1 workflows/tf_validate_plan_env_roots/1.0.1`.
+  Inputs, secrets, permissions and checks are unchanged.
+- If plan fails with "Resource instance managed by newer provider version", raise the constraints
+  if they exclude the version in state, run `terraform init -upgrade` in the root, and commit
   `.terraform.lock.hcl`.
-- This workflow is still deprecated. Move to `tf_plan_env_roots` 1.1.0 when you can.
+- Still deprecated: move to `tf_plan_env_roots` 1.1.0.
 
 ## 1.0.0
 

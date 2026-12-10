@@ -21,10 +21,9 @@ been actively maintained in years and are considered deprecated by the current C
 `tf-apply` was removed in November 2026 because nothing called it. Pins to an existing tag or
 commit SHA still work.
 
-`tf-plan`, `build-apply` and `cleanup` stopped running `terraform init -upgrade` in December 2026
-(CORE-6444), so they install the provider versions in each root's committed `.terraform.lock.hcl`.
-A caller gets this only by pinning a commit that includes it: `v3` and older tags and SHAs still
-run `-upgrade`, and those tags won't be moved.
+`tf-plan`, `build-apply` and `cleanup` no longer run `terraform init -upgrade` (CORE-6444). Callers
+get this by pinning a commit that includes it. At `v3`, `tf-plan` and `build-apply` still run
+`-upgrade`, and old tags won't be moved.
 
 ### Why deprecated
 
