@@ -17,13 +17,14 @@ file.
 
 ### Upgrading
 
-- Callers get the fix only after bumping their pinned SHA to
-  `git rev-list -n1 workflows/tf_validate_plan_env_roots/1.0.1`.
-  Inputs, secrets, permissions and checks are unchanged.
-- If plan fails with "Resource instance managed by newer provider version", raise the constraints
-  if they exclude the version in state, run `terraform init -upgrade` in the root, and commit
-  `.terraform.lock.hcl`.
-- Still deprecated: move to `tf_plan_env_roots` 1.1.0.
+- To get this fix, change your `uses:` line to the commit of the
+  `workflows/tf_validate_plan_env_roots/1.0.1` tag (see the repo's Tags page). Nothing else in
+  your workflow changes.
+- If your plan then fails with "Resource instance managed by newer provider version", your lock
+  file is older than what's deployed. On your machine, run `terraform init -upgrade` in that
+  Terraform folder, review the `.terraform.lock.hcl` change, and commit it. CI no longer does this
+  for you.
+- This workflow is deprecated. Move to `tf_plan_env_roots` when you can.
 
 ## 1.0.0
 
