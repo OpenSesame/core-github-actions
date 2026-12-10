@@ -73,7 +73,7 @@ runs:
         node ../../node_modules/.bin/core-build select-workspace -w ${{ inputs.terraform_workspace }}
 
         echo "[>>>] terraform init ✨"
-        terraform init -upgrade
+        terraform init
 
         echo "[>>>] terraform destroy"
         ../../node_modules/.bin/env-cmd -f ../.env terraform destroy -auto-approve -no-color

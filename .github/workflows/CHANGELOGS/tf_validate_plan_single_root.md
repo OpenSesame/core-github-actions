@@ -3,7 +3,28 @@
 All notable changes to the **tf_validate_plan_single_root** reusable workflow are documented in
 this file.
 
-> **Deprecated:** replaced by [`tf_plan_single_root`](tf_plan_single_root.md). No further releases.
+> **Deprecated:** replaced by [`tf_plan_single_root`](tf_plan_single_root.md). Only security
+> fixes, such as 1.0.1, are released.
+
+## 1.0.1
+
+### Fixed
+
+- Both `terraform init` steps run without `-upgrade` (HCSEC-2026-64). They now install the
+  provider versions in the root's committed `.terraform.lock.hcl` instead of the newest versions the
+  constraints allow. A root without a lock file still initializes and selects the newest allowed
+  versions, so commit one to pin providers.
+
+### Upgrading
+
+- Callers pin commit SHAs, so the fix reaches a caller only after it bumps its ref. Get the commit
+  with `git rev-list -n1 workflows/tf_validate_plan_single_root/1.0.1`; inputs, secrets, permissions
+  and check names are unchanged from 1.0.0.
+- If earlier `-upgrade` runs applied providers newer than the committed lock file, plan fails with
+  "Resource instance managed by newer provider version". Run `terraform init -upgrade` in the root,
+  review the lock-file diff against the versions the last apply used, and commit
+  `.terraform.lock.hcl`.
+- This workflow is still deprecated. Move to `tf_plan_single_root` 1.1.0 when you can.
 
 ## 1.0.0
 
