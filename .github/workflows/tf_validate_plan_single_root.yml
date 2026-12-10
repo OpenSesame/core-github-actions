@@ -128,7 +128,7 @@ jobs:
           done <<< "$BUILD_ARTIFACT_DIRECTORY"
 
       - name: Initialize Terraform
-        run: terraform init -upgrade
+        run: terraform init
 
       - name: Validate Terraform
         run: terraform validate
@@ -139,7 +139,7 @@ jobs:
         run: terraform workspace select -or-create "$TF_WORKSPACE_NAME"
 
       - name: Reinitialize Terraform
-        run: terraform init -upgrade
+        run: terraform init
 
       - name: Plan Terraform
         id: plan
