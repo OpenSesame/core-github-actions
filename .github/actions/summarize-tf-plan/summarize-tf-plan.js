@@ -1,0 +1,605 @@
+// Summarizes a Terraform plan (the output of `terraform show -json`) for people and, later,
+// for merge gates.
+//
+// Every resource change is sorted into a tier. A destroy that is not part of a replace and a
+// replace of a stateful resource are high. Other replaces, and updates that touch access control
+// or encryption, are medium. Everything else that changes is low. Updates that change only tags,
+// or only attributes the rules call noise, are reported apart so they never look meaningful.
+//
+// The action writes a machine-readable risk file (schema 1) and a markdown summary, and sets
+// outputs. It only ever reads addresses, types, and attribute names from the plan, never values,
+// so nothing sensitive reaches the summary or the risk file. It is advisory: a failure is
+// reported as risk "unknown" with a warning, and never fails the step.
+
+const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+
+const SCHEMA_VERSION = 1;
+const TIERS = ['none', 'low', 'medium', 'high'];
+const RISK_ICONS = { high: '🔴', medium: '🟠', low: '🟢', none: '⚪', unknown: '❔' };
+const DEFAULT_RULES_PATH = join(__dirname, 'default-rules.json');
+const RULE_LISTS = [
+  'tagAttributes',
+  'noiseAttributes',
+  'statefulTypes',
+  'accessControlTypes',
+  'lowRiskTypes',
+  'sensitiveAttributes',
+];
+const KNOWN_ACTIONS = new Set(['create', 'update', 'delete', 'no-op', 'read', 'forget']);
+const COUNT_KEYS = { create: 'create', update: 'update', delete: 'destroy', replace: 'replace' };
+
+const ACTION_REASONS = {
+  replace_because_cannot_update: 'the provider cannot update it in place',
+  replace_because_tainted: 'it is tainted',
+  replace_by_request: 'a replace was requested',
+  replace_by_triggers: 'replace_triggered_by fired',
+  delete_because_no_resource_config: 'it was removed from the configuration',
+  delete_because_no_module: 'its module was removed',
+  delete_because_wrong_repetition: 'count or for_each changed',
+  delete_because_count_index: 'its count index was removed',
+  delete_because_each_key: 'its for_each key was removed',
+  delete_because_no_move_target: 'its move target no longer exists',
+};
+
+const singleLine = text => String(text).replace(/[\r\n]+/g, ' ');
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const escapeRegExp = text => text.replace(/[.+?^${}()|[\]\\]/g, String.raw`\$&`);
+
+// A pattern matches the whole value; * matches any run of characters.
+const matcher = patterns => {
+  const expressions = patterns.map(
+    pattern => new RegExp(`^${pattern.split('*').map(escapeRegExp).join('.*')}$`)
+  );
+  return value => expressions.some(expression => expression.test(value));
+};
+
+// An attribute pattern also matches everything nested under the attribute it names.
+const pathMatcher = patterns => {
+  const matches = matcher(patterns);
+  return path => {
+    const segments = path.split('.');
+    return segments.some((_, index) => matches(segments.slice(0, index + 1).join('.')));
+  };
+};
+
+const asStringList = (value, name) => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
+    throw new Error(`Rules "${name}" must be a list of strings`);
+  }
+  return value;
+};
+
+const union = (...lists) => [...new Set(lists.flat())];
+
+const mergeTypeRules = (base = {}, extra = {}) => {
+  if (!isObject(base) || !isObject(extra)) {
+    throw new Error('Rules "noiseAttributesByType" must be an object of string lists');
+  }
+  const merged = {};
+  for (const key of union(Object.keys(base), Object.keys(extra))) {
+    merged[key] = union(
+      asStringList(base[key], `noiseAttributesByType.${key}`),
+      asStringList(extra[key], `noiseAttributesByType.${key}`)
+    );
+  }
+  return merged;
+};
+
+// Extra rules add to the defaults. They never remove a default, so a rules file can only make
+// the summary more thorough.
+const mergeRules = (base, extra = {}) => {
+  if (!isObject(extra)) throw new Error('The rules file must contain a JSON object');
+  const merged = {};
+  for (const name of RULE_LISTS) {
+    merged[name] = union(asStringList(base[name], name), asStringList(extra[name], name));
+  }
+  merged.noiseAttributesByType = mergeTypeRules(
+    base.noiseAttributesByType,
+    extra.noiseAttributesByType
+  );
+  const maxListed = extra.maxListed ?? base.maxListed;
+  if (!Number.isInteger(maxListed) || maxListed < 1) {
+    throw new Error('Rules "maxListed" must be a positive integer');
+  }
+  merged.maxListed = maxListed;
+  return merged;
+};
+
+const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
+
+const loadRules = (customPath = '') =>
+  mergeRules(readJson(DEFAULT_RULES_PATH), customPath ? readJson(customPath) : {});
+
+const compileRules = rules => {
+  const globalNoise = pathMatcher(rules.noiseAttributes);
+  const noiseByType = Object.entries(rules.noiseAttributesByType).map(([type, attributes]) => ({
+    matchesType: matcher([type]),
+    matchesPath: pathMatcher(attributes),
+  }));
+  return {
+    isTag: pathMatcher(rules.tagAttributes),
+    isStateful: matcher(rules.statefulTypes),
+    isAccessControl: matcher(rules.accessControlTypes),
+    isLowRisk: matcher(rules.lowRiskTypes),
+    isSensitiveAttribute: pathMatcher(rules.sensitiveAttributes),
+    isNoise: (type, path) =>
+      globalNoise(path) ||
+      noiseByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
+    maxListed: rules.maxListed,
+  };
+};
+
+// Walks before and after together and records the attribute paths that differ. Array positions
+// are folded into the array's own path, so a change inside a list reports the list's attribute.
+// after_unknown marks values that are only known once applied; those paths are recorded as
+// computed.
+const collectObjectChanges = (before, after, unknown, path, changes) => {
+  const unknownObject = isObject(unknown) ? unknown : {};
+  const keys = union(Object.keys(before), Object.keys(after), Object.keys(unknownObject));
+  for (const key of keys) {
+    collectChanges(
+      before[key],
+      after[key],
+      unknownObject[key],
+      path ? `${path}.${key}` : key,
+      changes
+    );
+  }
+};
+
+const collectListChanges = (before, after, unknown, path, changes) => {
+  const unknownList = Array.isArray(unknown) ? unknown : [];
+  const length = Math.max(before.length, after.length, unknownList.length);
+  for (let index = 0; index < length; index += 1) {
+    collectChanges(before[index], after[index], unknownList[index], path, changes);
+  }
+};
+
+const collectChanges = (before, after, unknown, path, changes) => {
+  if (unknown === true) {
+    changes.push({ path, computed: true });
+  } else if (isObject(before) && isObject(after)) {
+    collectObjectChanges(before, after, unknown, path, changes);
+  } else if (Array.isArray(before) && Array.isArray(after)) {
+    collectListChanges(before, after, unknown, path, changes);
+  } else if (!isDeepStrictEqual(before, after)) {
+    changes.push({ path, computed: false });
+  }
+};
+
+const diffAttributes = change => {
+  const changes = [];
+  collectChanges(change.before, change.after, change.after_unknown, '', changes);
+  const byPath = new Map();
+  for (const { path, computed } of changes) {
+    if (path) byPath.set(path, (byPath.get(path) ?? true) && computed);
+  }
+  return [...byPath].map(([path, computed]) => ({ path, computed }));
+};
+
+const classifyPaths = (changes, type, rules) => {
+  const groups = { tags: [], noise: [], meaningful: [] };
+  for (const change of changes) {
+    if (rules.isTag(change.path)) groups.tags.push(change.path);
+    else if (rules.isNoise(type, change.path)) groups.noise.push(change.path);
+    else groups.meaningful.push(change);
+  }
+  return groups;
+};
+
+const actionKind = actions => {
+  const list = Array.isArray(actions) ? actions : [];
+  if (list.includes('delete') && list.includes('create')) return 'replace';
+  if (list.length === 1 && KNOWN_ACTIONS.has(list[0])) return list[0];
+  return 'other';
+};
+
+const withActionReason = (reason, actionReason) =>
+  ACTION_REASONS[actionReason] ? `${reason} because ${ACTION_REASONS[actionReason]}` : reason;
+
+const assessDelete = (type, rules, actionReason) => {
+  if (rules.isLowRisk(type)) return { tier: 'low', reasons: ['Destroys a low-risk resource'] };
+  const reason = rules.isStateful(type)
+    ? 'Destroys a stateful resource and its data'
+    : 'Destroys the resource without recreating it';
+  return { tier: 'high', reasons: [withActionReason(reason, actionReason)] };
+};
+
+const assessReplace = (type, rules, actionReason) => {
+  if (rules.isLowRisk(type)) return { tier: 'low', reasons: ['Replaces a low-risk resource'] };
+  if (rules.isStateful(type)) {
+    const reason = 'Replaces a stateful resource, so its data may be lost';
+    return { tier: 'high', reasons: [withActionReason(reason, actionReason)] };
+  }
+  return {
+    tier: 'medium',
+    reasons: [withActionReason('Destroys and recreates the resource', actionReason)],
+  };
+};
+
+const assessUpdate = (type, meaningful, rules) => {
+  const sensitive = meaningful.filter(({ path }) => rules.isSensitiveAttribute(path));
+  if (sensitive.length > 0) {
+    const names = sensitive.map(({ path }) => path).join(', ');
+    return { tier: 'medium', reasons: [`Changes a security-relevant attribute: ${names}`] };
+  }
+  if (rules.isAccessControl(type)) {
+    return { tier: 'medium', reasons: ['Changes an access control resource'] };
+  }
+  return { tier: 'low', reasons: ['Changes the resource in place'] };
+};
+
+const assess = (kind, type, meaningful, rules, actionReason) => {
+  switch (kind) {
+    case 'delete':
+      return assessDelete(type, rules, actionReason);
+    case 'replace':
+      return assessReplace(type, rules, actionReason);
+    case 'update':
+      return assessUpdate(type, meaningful, rules);
+    case 'create':
+      return { tier: 'low', reasons: ['Creates a new resource'] };
+    case 'forget':
+      return { tier: 'low', reasons: ['Removes the resource from state without destroying it'] };
+    default:
+      return { tier: 'medium', reasons: ['Has an action this summary does not recognize'] };
+  }
+};
+
+const displayAttribute = ({ path, computed }) => (computed ? `${path} (known after apply)` : path);
+
+const replacePathNames = change =>
+  (change.replace_paths ?? []).map(steps =>
+    steps.filter(step => typeof step === 'string').join('.')
+  );
+
+// Returns null for changes that do nothing, such as no-ops and data source reads.
+const classifyResource = (resourceChange, rules) => {
+  const { address, type } = resourceChange;
+  const change = resourceChange.change ?? {};
+  const kind = actionKind(change.actions);
+  if (kind === 'no-op' || kind === 'read') return null;
+
+  const diffed = kind === 'update' || kind === 'replace';
+  const groups = diffed
+    ? classifyPaths(diffAttributes(change), type, rules)
+    : { tags: [], noise: [], meaningful: [] };
+
+  if (kind === 'update' && groups.meaningful.length === 0) {
+    return {
+      address,
+      type,
+      category: groups.tags.length > 0 ? 'tags-only' : 'noise-only',
+      noise: groups.noise,
+    };
+  }
+
+  const actionReason = change.action_reason ?? null;
+  const { tier, reasons } = assess(kind, type, groups.meaningful, rules, actionReason);
+  return {
+    address,
+    type,
+    category: 'finding',
+    action: kind,
+    tier,
+    reasons,
+    attributes: groups.meaningful.map(displayAttribute),
+    replacePaths: replacePathNames(change),
+    actionReason,
+    noise: groups.noise,
+  };
+};
+
+const emptyCounts = () => ({
+  create: 0,
+  update: 0,
+  destroy: 0,
+  replace: 0,
+  forget: 0,
+  other: 0,
+  tagsOnly: 0,
+  noiseOnly: 0,
+});
+
+const toFinding = ({
+  address,
+  type,
+  action,
+  tier,
+  reasons,
+  attributes,
+  replacePaths,
+  actionReason,
+}) => ({
+  address,
+  type,
+  action,
+  tier,
+  reasons,
+  attributes,
+  replacePaths,
+  actionReason,
+});
+
+const highestTier = findings =>
+  findings.reduce(
+    (highest, { tier }) => (TIERS.indexOf(tier) > TIERS.indexOf(highest) ? tier : highest),
+    'none'
+  );
+
+const tallyNoise = (entries, tally) => {
+  for (const { type, noise } of entries) {
+    for (const path of noise) {
+      const key = `${type}.${path}`;
+      tally.set(key, (tally.get(key) ?? 0) + 1);
+    }
+  }
+};
+
+const summarizeDrift = (plan, rules) =>
+  (plan.resource_drift ?? [])
+    .map(item => classifyResource(item, rules))
+    .filter(entry => entry?.category === 'finding')
+    .map(({ address, type, action, attributes }) => ({ address, type, action, attributes }));
+
+const summarizePlan = (plan, rules, { title = '' } = {}) => {
+  if (!isObject(plan)) throw new Error('The plan JSON must be an object');
+  const counts = emptyCounts();
+  const entries = (plan.resource_changes ?? [])
+    .map(resourceChange => classifyResource(resourceChange, rules))
+    .filter(Boolean);
+
+  const findings = [];
+  const tagsOnly = [];
+  const noiseOnly = [];
+  for (const entry of entries) {
+    if (entry.category === 'tags-only') {
+      counts.tagsOnly += 1;
+      tagsOnly.push(entry.address);
+    } else if (entry.category === 'noise-only') {
+      counts.noiseOnly += 1;
+      noiseOnly.push(entry.address);
+    } else {
+      const countKey = COUNT_KEYS[entry.action] ?? (entry.action === 'forget' ? 'forget' : 'other');
+      counts[countKey] += 1;
+      findings.push(toFinding(entry));
+    }
+  }
+
+  const noiseTally = new Map();
+  tallyNoise(entries, noiseTally);
+  const noiseAttributes = [...noiseTally]
+    .map(([attribute, count]) => ({ attribute, count }))
+    .sort((a, b) => b.count - a.count || a.attribute.localeCompare(b.attribute));
+
+  return {
+    schema: SCHEMA_VERSION,
+    title,
+    risk: highestTier(findings),
+    counts,
+    findings,
+    tagsOnly,
+    noiseOnly,
+    noiseAttributes,
+    drift: summarizeDrift(plan, rules),
+  };
+};
+
+const failureResult = (message, title = '') => ({
+  schema: SCHEMA_VERSION,
+  title,
+  risk: 'unknown',
+  error: singleLine(message),
+  counts: emptyCounts(),
+  findings: [],
+  tagsOnly: [],
+  noiseOnly: [],
+  noiseAttributes: [],
+  drift: [],
+});
+
+const markdownText = text => singleLine(text).replaceAll('`', "'");
+const code = text => `\`${markdownText(text)}\``;
+const tableCell = text => markdownText(text).replaceAll('|', String.raw`\|`);
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+const verdict = ({ counts }) => {
+  const parts = [
+    counts.destroy > 0 && `${plural(counts.destroy, 'destroy')}`,
+    counts.replace > 0 && `${plural(counts.replace, 'replace')}`,
+    counts.update > 0 && `${plural(counts.update, 'update')}`,
+    counts.create > 0 && `${plural(counts.create, 'create')}`,
+    counts.forget > 0 && `${counts.forget} removed from state`,
+    counts.other > 0 && `${plural(counts.other, 'unrecognized change')}`,
+    counts.tagsOnly > 0 && `${counts.tagsOnly} tags only`,
+    counts.noiseOnly > 0 && `${counts.noiseOnly} noise only`,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : 'No changes.';
+};
+
+const listLines = (items, limit, render) => {
+  const lines = items.slice(0, limit).map(render);
+  if (items.length > limit) lines.push(`- …and ${items.length - limit} more`);
+  return lines;
+};
+
+const detailsBlock = (summary, lines) => [
+  '<details>',
+  `<summary>${summary}</summary>`,
+  '',
+  ...lines,
+  '',
+  '</details>',
+  '',
+];
+
+const findingWhy = finding => {
+  const parts = [...finding.reasons];
+  if (finding.replacePaths.length > 0) parts.push(`forced by ${finding.replacePaths.join(', ')}`);
+  if (finding.attributes.length > 0)
+    parts.push(`changes ${finding.attributes.slice(0, 5).join(', ')}`);
+  return parts.join('; ');
+};
+
+const findingsTable = (findings, limit) => {
+  const rows = findings
+    .slice(0, limit)
+    .map(
+      finding =>
+        `| ${RISK_ICONS[finding.tier]} ${finding.tier} | ${code(finding.address)} | ${finding.action} | ${tableCell(findingWhy(finding))} |`
+    );
+  if (findings.length > limit) rows.push(`| | …and ${findings.length - limit} more | | |`);
+  return ['| Risk | Resource | Action | Why |', '| --- | --- | --- | --- |', ...rows, ''];
+};
+
+const renderMarkdown = (result, { maxListed = 50 } = {}) => {
+  const heading = `## ${RISK_ICONS[result.risk]} Terraform plan risk: ${result.risk.toUpperCase()}`;
+  const lines = [result.title ? `${heading} · ${markdownText(result.title)}` : heading, ''];
+  if (result.risk === 'unknown') {
+    lines.push(`The plan could not be summarized: ${markdownText(result.error)}`, '');
+    return lines.join('\n');
+  }
+  lines.push(verdict(result), '');
+
+  const important = result.findings.filter(({ tier }) => tier === 'high' || tier === 'medium');
+  const byTier = (a, b) => TIERS.indexOf(b.tier) - TIERS.indexOf(a.tier);
+  if (important.length > 0) lines.push(...findingsTable([...important].sort(byTier), maxListed));
+
+  const lower = result.findings.filter(({ tier }) => tier === 'low');
+  if (lower.length > 0) {
+    lines.push(
+      ...detailsBlock(
+        `${plural(lower.length, 'lower-risk change')}`,
+        listLines(lower, maxListed, ({ address, action }) => `- ${code(address)}: ${action}`)
+      )
+    );
+  }
+  if (result.tagsOnly.length > 0) {
+    lines.push(
+      ...detailsBlock(
+        `${plural(result.tagsOnly.length, 'resource')} with tag changes only`,
+        listLines(result.tagsOnly, maxListed, address => `- ${code(address)}`)
+      )
+    );
+  }
+  if (result.noiseOnly.length > 0) {
+    const noiseLines = listLines(result.noiseOnly, maxListed, address => `- ${code(address)}`);
+    lines.push(
+      ...detailsBlock(
+        `${plural(result.noiseOnly.length, 'resource')} changing only attributes treated as noise`,
+        noiseLines
+      )
+    );
+  }
+  if (result.noiseAttributes.length > 0) {
+    const noiseLines = listLines(
+      result.noiseAttributes,
+      maxListed,
+      ({ attribute, count }) => `- ${code(attribute)} on ${plural(count, 'resource')}`
+    );
+    lines.push(
+      ...detailsBlock('Attributes ignored as noise', [
+        ...noiseLines,
+        '',
+        'If these show up on every plan, consider `lifecycle { ignore_changes }` or the provider’s `ignore_tags`.',
+      ])
+    );
+  }
+  if (result.drift.length > 0) {
+    lines.push(
+      ...detailsBlock(
+        `${plural(result.drift.length, 'resource')} changed outside Terraform`,
+        listLines(result.drift, maxListed, ({ address, action }) => `- ${code(address)}: ${action}`)
+      )
+    );
+  }
+  return lines.join('\n');
+};
+
+const readInputs = environment => {
+  const input = name => (environment[`INPUT_${name.toUpperCase()}`] ?? '').trim();
+  return {
+    planJson: input('plan-json'),
+    rulesFile: input('rules-file'),
+    title: input('title'),
+    outputDirectory: input('output-directory') || environment.RUNNER_TEMP || process.cwd(),
+    writeStepSummary: input('write-step-summary') === 'true',
+  };
+};
+
+const analyze = ({ planJson, rulesFile, title }) => {
+  try {
+    if (!planJson) throw new Error('The plan-json input is required');
+    const rules = loadRules(rulesFile);
+    const result = summarizePlan(readJson(planJson), compileRules(rules), { title });
+    return { result, maxListed: rules.maxListed };
+  } catch (error) {
+    console.log(`::warning title=Summarize Terraform plan::${singleLine(error.message)}`);
+    return { result: failureResult(error.message, title), maxListed: 50 };
+  }
+};
+
+const writeOutputs = (environment, values) => {
+  if (!environment.GITHUB_OUTPUT) return;
+  appendFileSync(
+    environment.GITHUB_OUTPUT,
+    `${Object.entries(values)
+      .map(([name, value]) => `${name}=${singleLine(value)}`)
+      .join('\n')}\n`
+  );
+};
+
+const main = (environment = process.env) => {
+  const inputs = readInputs(environment);
+  const { result, maxListed } = analyze(inputs);
+  const markdown = renderMarkdown(result, { maxListed });
+
+  mkdirSync(inputs.outputDirectory, { recursive: true });
+  const riskJsonPath = join(inputs.outputDirectory, 'tfplan-risk.json');
+  const markdownPath = join(inputs.outputDirectory, 'tfplan-risk.md');
+  writeFileSync(riskJsonPath, `${JSON.stringify(result, null, 2)}\n`);
+  writeFileSync(markdownPath, `${markdown}\n`);
+
+  console.log(`risk=${result.risk}: ${result.error ?? verdict(result)}`);
+  writeOutputs(environment, {
+    risk: result.risk,
+    'risk-json-path': riskJsonPath,
+    'markdown-path': markdownPath,
+    'destroy-count': result.counts.destroy,
+    'replace-count': result.counts.replace,
+  });
+  if (inputs.writeStepSummary && environment.GITHUB_STEP_SUMMARY) {
+    appendFileSync(environment.GITHUB_STEP_SUMMARY, `${markdown}\n`);
+  }
+  return result;
+};
+
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    // Advisory only: a summary problem must never fail the plan job.
+    console.log(`::warning title=Summarize Terraform plan::${singleLine(error?.message ?? error)}`);
+  }
+}
+
+module.exports = {
+  analyze,
+  classifyResource,
+  collectChanges,
+  compileRules,
+  diffAttributes,
+  failureResult,
+  loadRules,
+  main,
+  mergeRules,
+  readInputs,
+  renderMarkdown,
+  summarizePlan,
+};

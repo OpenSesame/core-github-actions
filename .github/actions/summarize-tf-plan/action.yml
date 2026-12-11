@@ -1,0 +1,49 @@
+name: Summarize Terraform plan
+description: >-
+  Summarizes a Terraform plan for people and merge gates: which changes are meaningful, which are
+  only tags or noise, and how risky the plan is. Reads the JSON from terraform show -json and
+  writes a markdown summary and a machine-readable risk file. Advisory: it never fails the step.
+
+inputs:
+  plan-json:
+    description: >-
+      Path to the plan as JSON, from terraform show -json. The file can hold secret values, so
+      this action reads only addresses, types, and attribute names from it.
+    required: true
+  rules-file:
+    description: >-
+      Optional JSON file whose lists add to the default rules, such as statefulTypes or
+      noiseAttributes. It never removes a default.
+    required: false
+    default: ''
+  title:
+    description: Heading detail for the summary, usually the environment, such as dev.
+    required: false
+    default: ''
+  output-directory:
+    description: >-
+      Directory for tfplan-risk.json and tfplan-risk.md. Defaults to the runner's temp directory.
+    required: false
+    default: ''
+  write-step-summary:
+    description: "'true' to also append the markdown to the job summary."
+    required: false
+    default: 'false'
+
+outputs:
+  risk:
+    description: >-
+      Highest risk tier found: none, low, medium, or high. unknown when the plan could not be
+      summarized.
+  risk-json-path:
+    description: Path to tfplan-risk.json, the machine-readable result (schema 1).
+  markdown-path:
+    description: Path to tfplan-risk.md, the summary for people.
+  destroy-count:
+    description: Number of resources destroyed without being replaced.
+  replace-count:
+    description: Number of resources replaced.
+
+runs:
+  using: node24
+  main: summarize-tf-plan.js
