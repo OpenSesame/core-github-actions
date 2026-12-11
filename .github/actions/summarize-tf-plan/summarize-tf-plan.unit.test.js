@@ -15,9 +15,11 @@ const SECRET = 'hunter2-do-not-print';
 
 const rules = compileRules(loadRules());
 
-const resource = (address, actions, { before = {}, after = {}, ...rest } = {}) => ({
+// action_reason sits beside change in a real plan, so it is lifted out of the change options.
+const resource = (address, actions, { before = {}, after = {}, action_reason, ...rest } = {}) => ({
   address,
   type: address.split('.')[0],
+  ...(action_reason && { action_reason }),
   change: { actions, before, after, ...rest },
 });
 
@@ -161,6 +163,27 @@ describe('summarizePlan', () => {
       }),
     ]);
     expect(result.risk).toBe('medium');
+  });
+
+  it('rates an update to a nested security-relevant attribute medium', () => {
+    const result = summarize([
+      resource('aws_launch_template.a', ['update'], {
+        before: { block_device_mappings: [{ ebs: [{ kms_key_id: 'key-1' }] }] },
+        after: { block_device_mappings: [{ ebs: [{ kms_key_id: 'key-2' }] }] },
+      }),
+    ]);
+    expect(result.risk).toBe('medium');
+    expect(result.findings[0].attributes).toEqual(['block_device_mappings.ebs.kms_key_id']);
+  });
+
+  it('keeps an update to a nested attribute that is not security-relevant low', () => {
+    const result = summarize([
+      resource('aws_launch_template.a', ['update'], {
+        before: { block_device_mappings: [{ ebs: [{ volume_size: 10 }] }] },
+        after: { block_device_mappings: [{ ebs: [{ volume_size: 20 }] }] },
+      }),
+    ]);
+    expect(result.risk).toBe('low');
   });
 
   it('rates a pure destroy high and counts it apart from replaces', () => {
@@ -363,7 +386,14 @@ describe('renderMarkdown', () => {
 
   it('escapes pipes and backticks in addresses and reasons', () => {
     const markdown = renderMarkdown(summarize([resource('aws_instance.a["x|y`z"]', ['delete'])]));
-    expect(markdown).toContain('`aws_instance.a["x|y\'z"]`');
+    expect(markdown).toContain('| `aws_instance.a["x\\|y\'z"]` | delete |');
+  });
+
+  it('keeps every findings table row at four cells when an address holds a pipe', () => {
+    const markdown = renderMarkdown(summarize([resource('aws_instance.a["x|y"]', ['delete'])]));
+    const row = markdown.split('\n').find(line => line.includes('aws_instance.a'));
+    // Unescaped pipes: the leading one, three between cells, and the trailing one.
+    expect(row.split(/(?<!\\)\|/)).toHaveLength(6);
   });
 
   it('reports a failure as unknown', () => {
@@ -451,6 +481,55 @@ describe('main', () => {
     expect(result.risk).toBe('unknown');
     expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toContain('risk=unknown');
     expect(logSpy.mock.calls.flat().join('\n')).toContain('::warning');
+  });
+
+  it('keeps content of a malformed plan out of the logs, outputs, and reports', () => {
+    writeFileSync(join(directory, 'plan.json'), `{"password": "${SECRET}" oops}`);
+    const env = environment({ 'INPUT_WRITE-STEP-SUMMARY': 'true' });
+
+    const result = main(env);
+
+    expect(result.error).toBe(`${join(directory, 'plan.json')} is not valid JSON`);
+    const written = [
+      logSpy.mock.calls.flat().join('\n'),
+      readFileSync(env.GITHUB_OUTPUT, 'utf8'),
+      readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
+      readFileSync(join(directory, 'out', 'tfplan-risk.json'), 'utf8'),
+      readFileSync(join(directory, 'out', 'tfplan-risk.md'), 'utf8'),
+    ].join('\n');
+    expect(written).not.toContain(SECRET);
+  });
+
+  it('names a malformed rules file without quoting it', () => {
+    writePlan([]);
+    const rulesFile = join(directory, 'rules.json');
+    writeFileSync(rulesFile, `{"statefulTypes": "${SECRET}" oops}`);
+
+    const result = main(environment({ 'INPUT_RULES-FILE': rulesFile }));
+
+    expect(result.risk).toBe('unknown');
+    expect(result.error).toBe(`${rulesFile} is not valid JSON`);
+  });
+
+  it('still sets risk=unknown when the reports cannot be written', () => {
+    writePlan([]);
+    const notADirectory = join(directory, 'file');
+    writeFileSync(notADirectory, 'x');
+    const env = environment({ 'INPUT_OUTPUT-DIRECTORY': notADirectory });
+
+    expect(() => main(env)).toThrow();
+
+    expect(readFileSync(env.GITHUB_OUTPUT, 'utf8')).toBe('risk=unknown\n');
+  });
+
+  it('replaces the fallback risk output with the real one once the reports are written', () => {
+    writePlan([resource('aws_db_instance.a', ['delete'])]);
+    const env = environment({});
+
+    main(env);
+
+    const lines = readFileSync(env.GITHUB_OUTPUT, 'utf8').split('\n');
+    expect(lines.filter(line => line.startsWith('risk='))).toEqual(['risk=unknown', 'risk=high']);
   });
 
   it('reports unknown when the plan file is missing', () => {

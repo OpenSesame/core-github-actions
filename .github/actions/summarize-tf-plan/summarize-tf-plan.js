@@ -57,12 +57,20 @@ const matcher = patterns => {
   return value => expressions.some(expression => expression.test(value));
 };
 
-// An attribute pattern also matches everything nested under the attribute it names.
-const pathMatcher = patterns => {
+// An attribute pattern also matches everything nested under the attribute it names. With
+// anyDepth it also matches the attribute when a block nests it, so `kms_key_id` covers
+// `block_device_mappings.ebs.kms_key_id`.
+const pathMatcher = (patterns, { anyDepth = false } = {}) => {
   const matches = matcher(patterns);
   return path => {
     const segments = path.split('.');
-    return segments.some((_, index) => matches(segments.slice(0, index + 1).join('.')));
+    const starts = anyDepth ? segments.length : 1;
+    for (let start = 0; start < starts; start += 1) {
+      for (let end = start + 1; end <= segments.length; end += 1) {
+        if (matches(segments.slice(start, end).join('.'))) return true;
+      }
+    }
+    return false;
   };
 };
 
@@ -110,7 +118,16 @@ const mergeRules = (base, extra = {}) => {
   return merged;
 };
 
-const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
+// A parse error from JSON.parse can quote the text around the error, and a plan holds secret
+// values, so the message names the file and nothing else.
+const readJson = path => {
+  const text = readFileSync(path, 'utf8');
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${path} is not valid JSON`);
+  }
+};
 
 const loadRules = (customPath = '') =>
   mergeRules(readJson(DEFAULT_RULES_PATH), customPath ? readJson(customPath) : {});
@@ -126,7 +143,7 @@ const compileRules = rules => {
     isStateful: matcher(rules.statefulTypes),
     isAccessControl: matcher(rules.accessControlTypes),
     isLowRisk: matcher(rules.lowRiskTypes),
-    isSensitiveAttribute: pathMatcher(rules.sensitiveAttributes),
+    isSensitiveAttribute: pathMatcher(rules.sensitiveAttributes, { anyDepth: true }),
     isNoise: (type, path) =>
       globalNoise(path) ||
       noiseByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
@@ -279,7 +296,8 @@ const classifyResource = (resourceChange, rules) => {
     };
   }
 
-  const actionReason = change.action_reason ?? null;
+  // Terraform puts action_reason beside change in the resource change, not inside it.
+  const actionReason = resourceChange.action_reason ?? null;
   const { tier, reasons } = assess(kind, type, groups.meaningful, rules, actionReason);
   return {
     address,
@@ -452,7 +470,7 @@ const findingsTable = (findings, limit) => {
     .slice(0, limit)
     .map(
       finding =>
-        `| ${RISK_ICONS[finding.tier]} ${finding.tier} | ${code(finding.address)} | ${finding.action} | ${tableCell(findingWhy(finding))} |`
+        `| ${RISK_ICONS[finding.tier]} ${finding.tier} | \`${tableCell(finding.address)}\` | ${finding.action} | ${tableCell(findingWhy(finding))} |`
     );
   if (findings.length > limit) rows.push(`| | …and ${findings.length - limit} more | | |`);
   return ['| Risk | Resource | Action | Why |', '| --- | --- | --- | --- |', ...rows, ''];
@@ -560,6 +578,9 @@ const main = (environment = process.env) => {
   const { result, maxListed } = analyze(inputs);
   const markdown = renderMarkdown(result, { maxListed });
 
+  // Publish the fallback first: if writing the reports fails, the step still has a risk output,
+  // and the real outputs below replace it (the last value written for a name wins).
+  writeOutputs(environment, { risk: 'unknown' });
   mkdirSync(inputs.outputDirectory, { recursive: true });
   const riskJsonPath = join(inputs.outputDirectory, 'tfplan-risk.json');
   const markdownPath = join(inputs.outputDirectory, 'tfplan-risk.md');
