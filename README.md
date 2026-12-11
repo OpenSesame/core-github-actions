@@ -21,6 +21,10 @@ been actively maintained in years and are considered deprecated by the current C
 `tf-apply` was removed in November 2026 because nothing called it. Pins to an existing tag or
 commit SHA still work.
 
+`tf-plan`, `build-apply` and `cleanup` no longer run `terraform init -upgrade` (CORE-6444). Callers
+get this by pinning a commit that includes it. At `v3`, `tf-plan` and `build-apply` still run
+`-upgrade`, and old tags won't be moved.
+
 ### Why deprecated
 
 1. They hide important pipeline details making it difficult for engineers to understand or
