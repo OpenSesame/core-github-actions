@@ -43,6 +43,10 @@ on:
         description: Before running terraform plan, create missing git-ignored directories that the root and its local modules reference through path.module, path.root or path.cwd, (default - true)
         type: boolean
         default: true
+      summarize-risk:
+        description: Add a risk summary of the plan to the job summary and upload it as the terraform-plan-risk-<environment> artifact. Advisory, it never fails the job, (default - true)
+        type: boolean
+        default: true
     secrets:
       ORG_READ_ONLY_SSH_KEY:
         required: true
@@ -52,6 +56,9 @@ on:
       plan-artifact-name:
         description: the name of the plan artifact, if write-artifact is true
         value: ${{ jobs.plan.outputs.plan-artifact-name }}
+      plan-risk:
+        description: the highest risk tier of the plan (none, low, medium, high, or unknown when it could not be assessed), empty if summarize-risk is false
+        value: ${{ jobs.plan.outputs.plan-risk }}
 
 concurrency:
   group: ${{ inputs.with-lock && format('{0}-{1}-TF-Validate-Plan', github.repository, inputs.environment) || format('{0}-{1}-TF-Validate-Plan-{2}-{3}-{4}', github.repository, inputs.environment, github.run_id, inputs.terraform-root, inputs.terraform-workspace) }}
@@ -75,6 +82,7 @@ jobs:
         working-directory: ${{ inputs.terraform-root }}
     outputs:
       plan-artifact-name: ${{ steps.set-plan-artifact-name.outputs.artifact-name }}
+      plan-risk: ${{ inputs.summarize-risk && (steps.summarize-risk.outputs.risk || 'unknown') || '' }}
 
     steps:
       - name: Get role ARN
@@ -264,6 +272,30 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Render plan JSON
+        id: render-plan-json
+        if: ${{ inputs.summarize-risk }}
+        continue-on-error: true # the risk summary is advisory
+        env:
+          PLAN_JSON: ${{ runner.temp }}/tfplan.json
+        run: terraform show -json tfplan > "$PLAN_JSON" # holds secret values, never uploaded
+
+      - name: Summarize plan risk
+        id: summarize-risk
+        if: ${{ inputs.summarize-risk && steps.render-plan-json.outcome == 'success' }}
+        continue-on-error: true # the risk summary is advisory
+        uses: OpenSesame/core-github-actions/.github/actions/summarize-tf-plan@62877b74fd8e12c6d9965c423e3586b6d2cd4a7b # actions/summarize-tf-plan/1.0.0
+        with:
+          plan-json: ${{ runner.temp }}/tfplan.json
+          title: ${{ inputs.environment }}
+          output-directory: ${{ runner.temp }}/tfplan-risk
+
+      - name: Delete plan JSON
+        if: ${{ always() && inputs.summarize-risk }}
+        env:
+          PLAN_JSON: ${{ runner.temp }}/tfplan.json
+        run: rm -f -- "$PLAN_JSON"
+
       - name: Set plan artifact name
         id: set-plan-artifact-name
         if: ${{ inputs.write-artifact }}
@@ -278,3 +310,11 @@ jobs:
         with:
           name: ${{ steps.set-plan-artifact-name.outputs.artifact-name }}
           path: ${{ inputs.terraform-root }}/tfplan.txt
+
+      - name: Upload plan risk artifact
+        if: ${{ inputs.summarize-risk && steps.summarize-risk.outputs.risk-json-path != '' }}
+        continue-on-error: true # the risk summary is advisory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terraform-plan-risk-${{ inputs.environment }}
+          path: ${{ steps.summarize-risk.outputs.risk-json-path }}

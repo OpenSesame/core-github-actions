@@ -23,7 +23,7 @@ Pair this workflow with an apply that also uses the committed lock file: `tf_app
 jobs:
   terraform:
     name: Terraform
-    uses: OpenSesame/core-github-actions/.github/workflows/tf_plan_env_roots.yml@<released-sha> # workflows/tf_plan_env_roots/1.1.0
+    uses: OpenSesame/core-github-actions/.github/workflows/tf_plan_env_roots.yml@<released-sha> # workflows/tf_plan_env_roots/1.2.0
     permissions:
       id-token: write # Required to assume the plan roles.
       contents: read # Required to check out the Terraform code.
@@ -49,6 +49,7 @@ Checks are reported as `Terraform / dev / Plan`, `Terraform / stage / Plan`, and
 | `terraform-workspace`               | No       | Environment name | Workspace for every environment                                                                                                                                  |
 | `build-artifact-directory`          | No       |                  | Newline-separated directories to create before planning, as paths relative to each `terraform/<environment>` root; `..` may leave it                             |
 | `detect-build-artifact-directories` | No       | `true`           | Create the missing build artifact directories that each root references, as [`tf_plan_single_root`](tf_plan_single_root.md#build-artifact-directories) describes |
+| `summarize-risk`                    | No       | `true`           | Add a plan risk summary for each environment and upload `terraform-plan-risk-<environment>`; see [`tf_plan_single_root`](tf_plan_single_root.md#plan-risk)       |
 
 ## Contribution
 

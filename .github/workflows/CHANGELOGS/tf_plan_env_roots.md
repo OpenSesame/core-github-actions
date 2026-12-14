@@ -2,6 +2,14 @@
 
 All notable changes to the **tf_plan_env_roots** reusable workflow are documented in this file.
 
+## 1.2.0
+
+### Added
+
+- `summarize-risk` input, `true` by default, passed to `tf_plan_single_root` 1.2.0 from the same
+  commit. Each environment's job summary gains a plan risk summary, and each environment uploads a
+  `terraform-plan-risk-<environment>` artifact. It is advisory and never fails the job.
+
 ## 1.1.0
 
 ### Added
