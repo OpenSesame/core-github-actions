@@ -23,7 +23,7 @@ Pair this workflow with an apply that also uses the committed lock file: `tf_app
 jobs:
   terraform:
     name: Terraform
-    uses: OpenSesame/core-github-actions/.github/workflows/tf_plan_single_root.yml@<released-sha> # workflows/tf_plan_single_root/1.1.0
+    uses: OpenSesame/core-github-actions/.github/workflows/tf_plan_single_root.yml@<released-sha> # workflows/tf_plan_single_root/1.2.0
     permissions:
       id-token: write # Required to assume the plan role.
       contents: read # Required to check out the Terraform code.
@@ -77,8 +77,28 @@ plan shows changed package hashes for that code, since it doesn't contain the re
 | `write-artifact`                    | No       | `false` | Upload the rendered plan as `terraform-plan-<environment>`                                                            |
 | `build-artifact-directory`          | No       |         | Newline-separated directories to create before planning, as paths relative to `terraform-root`; `..` may leave it     |
 | `detect-build-artifact-directories` | No       | `true`  | Create the missing build artifact directories that the Terraform references; see [above](#build-artifact-directories) |
+| `summarize-risk`                    | No       | `true`  | Add a plan risk summary to the job summary and upload `terraform-plan-risk-<environment>`; see [below](#plan-risk)    |
 
-Output: `plan-artifact-name` (empty unless `write-artifact` is `true`). Terraform gets no GitHub token.
+Outputs: `plan-artifact-name` (empty unless `write-artifact` is `true`) and `plan-risk` (see
+[below](#plan-risk)). Terraform gets no GitHub token.
+
+## Plan risk
+
+By default the workflow runs [`summarize-tf-plan`](../../actions/summarize-tf-plan/README.md)
+on the plan. It adds a summary to the job summary of which changes are meaningful and which are only
+tags or known noise, and rates the plan `none`, `low`, `medium` or `high`. A destroy that isn't part
+of a replace, or a replace of a stateful resource, is `high`.
+
+- `plan-risk` is that rating. It is `unknown` when the plan couldn't be assessed, and empty when
+  `summarize-risk` is `false`.
+- The `terraform-plan-risk-<environment>` artifact holds `tfplan-risk.json`, the machine-readable
+  result a merge gate can read. It lists resource addresses, which can include `for_each` keys, but
+  no attribute values.
+- It is advisory. The steps use `continue-on-error`, so a failure to render or summarize the plan
+  never fails the job. The plan JSON, which holds secret values, stays in the runner's temp directory
+  and is deleted at the end of the job.
+- Artifact names are per environment, like `write-artifact`, so don't call this workflow twice for
+  one environment in the same run without setting `summarize-risk` to `false` on one of them.
 
 ## Contribution
 
