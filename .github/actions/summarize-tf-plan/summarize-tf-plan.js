@@ -7,8 +7,8 @@
 // or only attributes the rules call noise, are reported apart so they never look meaningful.
 //
 // The action writes a machine-readable risk file (schema 1) and a markdown summary, and sets
-// outputs. It only ever reads addresses, types, and attribute names from the plan, never values,
-// so nothing sensitive reaches the summary or the risk file. It is advisory: a failure is
+// outputs. It only ever reads addresses, types, and attribute names from the plan, never attribute
+// values. Addresses and paths can still hold for_each or map keys. It is advisory: a failure is
 // reported as risk "unknown" with a warning, and never fails the step.
 
 const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
@@ -138,11 +138,16 @@ const compileRules = rules => {
     matchesType: matcher([type]),
     matchesPath: pathMatcher(attributes),
   }));
+  const isStateful = matcher(rules.statefulTypes);
+  const isAccessControl = matcher(rules.accessControlTypes);
+  const isListedLowRisk = matcher(rules.lowRiskTypes);
   return {
     isTag: pathMatcher(rules.tagAttributes),
-    isStateful: matcher(rules.statefulTypes),
-    isAccessControl: matcher(rules.accessControlTypes),
-    isLowRisk: matcher(rules.lowRiskTypes),
+    isStateful,
+    isAccessControl,
+    // A type that a rule marks as stateful or access control is never low risk, so a custom rule
+    // can raise a type that the default lowRiskTypes lists.
+    isLowRisk: type => isListedLowRisk(type) && !isStateful(type) && !isAccessControl(type),
     isSensitiveAttribute: pathMatcher(rules.sensitiveAttributes, { anyDepth: true }),
     isNoise: (type, path) =>
       globalNoise(path) ||
@@ -177,6 +182,20 @@ const collectListChanges = (before, after, unknown, path, changes) => {
   }
 };
 
+// Records every computed leaf under an after_unknown subtree. It runs when a value changes shape,
+// for example null to an object, so computed children such as kms_key_id are still seen.
+const collectUnknownChanges = (unknown, path, changes) => {
+  if (unknown === true) {
+    changes.push({ path, computed: true });
+  } else if (Array.isArray(unknown)) {
+    for (const item of unknown) collectUnknownChanges(item, path, changes);
+  } else if (isObject(unknown)) {
+    for (const [key, value] of Object.entries(unknown)) {
+      collectUnknownChanges(value, path ? `${path}.${key}` : key, changes);
+    }
+  }
+};
+
 const collectChanges = (before, after, unknown, path, changes) => {
   if (unknown === true) {
     changes.push({ path, computed: true });
@@ -184,8 +203,9 @@ const collectChanges = (before, after, unknown, path, changes) => {
     collectObjectChanges(before, after, unknown, path, changes);
   } else if (Array.isArray(before) && Array.isArray(after)) {
     collectListChanges(before, after, unknown, path, changes);
-  } else if (!isDeepStrictEqual(before, after)) {
-    changes.push({ path, computed: false });
+  } else {
+    if (!isDeepStrictEqual(before, after)) changes.push({ path, computed: false });
+    collectUnknownChanges(unknown, path, changes);
   }
 };
 

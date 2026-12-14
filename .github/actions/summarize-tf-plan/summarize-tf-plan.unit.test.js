@@ -176,6 +176,21 @@ describe('summarizePlan', () => {
     expect(result.findings[0].attributes).toEqual(['block_device_mappings.ebs.kms_key_id']);
   });
 
+  it('sees a computed security-relevant child when an object appears', () => {
+    const result = summarize([
+      resource('aws_launch_template.a', ['update'], {
+        before: { settings: null },
+        after: { settings: {} },
+        after_unknown: { settings: { kms_key_id: true } },
+      }),
+    ]);
+    expect(result.risk).toBe('medium');
+    expect(result.findings[0].attributes).toEqual([
+      'settings',
+      'settings.kms_key_id (known after apply)',
+    ]);
+  });
+
   it('keeps an update to a nested attribute that is not security-relevant low', () => {
     const result = summarize([
       resource('aws_launch_template.a', ['update'], {
@@ -463,6 +478,16 @@ describe('main', () => {
     expect(readFileSync(join(directory, 'github_summary'), 'utf8')).toContain(
       'Terraform plan risk'
     );
+  });
+
+  it('rates a type that is both low risk and stateful as high', () => {
+    writePlan([resource('aws_custom_db.a', ['delete'])]);
+    const rulesFile = join(directory, 'rules.json');
+    writeFileSync(
+      rulesFile,
+      JSON.stringify({ lowRiskTypes: ['aws_custom_db'], statefulTypes: ['aws_custom_db'] })
+    );
+    expect(main(environment({ 'INPUT_RULES-FILE': rulesFile })).risk).toBe('high');
   });
 
   it('applies a rules file', () => {

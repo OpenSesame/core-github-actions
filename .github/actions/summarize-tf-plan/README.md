@@ -22,10 +22,12 @@ can read later.
 - **Computed values.** An attribute that is only known after apply is reported as meaningful unless
   a tag or noise rule matches it, because a value that becomes unknown can be the effect of a real change
   elsewhere.
-- **Values are never read.** The summary and risk file hold addresses, resource types, and
-  attribute names only, so nothing sensitive reaches them. Error messages name the file and never
-  quote its content. The plan JSON itself can contain secret values: do not upload it as an
-  artifact.
+- **Attribute values are never read.** The summary and risk file hold resource addresses, resource
+  types, and attribute names, not attribute values. Addresses and attribute paths can still
+  include `for_each` keys and map keys, which may hold customer data, so treat the reports as
+  potentially sensitive and do not publish them outside the repository's audience. Error messages
+  name the file and never quote its content. The plan JSON itself can contain secret values: do not
+  upload it as an artifact.
 
 ### Risk tiers
 
@@ -109,16 +111,16 @@ The schema only gains fields within a major version, so a gate can rely on the o
 The defaults live in [default-rules.json](default-rules.json) and cover AWS, GitHub, and Okta
 resources. A `rules-file` adds to each list:
 
-| Key                     | Effect                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------- |
-| `statefulTypes`         | Destroying or replacing these is high risk.                                  |
-| `accessControlTypes`    | Updating or replacing these is at least medium risk.                         |
-| `lowRiskTypes`          | Destroying or replacing these stays low, such as `null_resource`.            |
-| `sensitiveAttributes`   | Changing one of these attributes, at any depth, makes an update medium risk. |
-| `tagAttributes`         | Attributes that count as tags.                                               |
-| `noiseAttributes`       | Attributes ignored for every type.                                           |
-| `noiseAttributesByType` | Attributes ignored for one type, keyed by type.                              |
-| `maxListed`             | How many items each list in the markdown shows before "…and N more".         |
+| Key                     | Effect                                                                                                                            |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `statefulTypes`         | Destroying or replacing these is high risk.                                                                                       |
+| `accessControlTypes`    | Updating or replacing these is at least medium risk.                                                                              |
+| `lowRiskTypes`          | Destroying or replacing these stays low, such as `null_resource`, unless a stateful or access control rule also matches the type. |
+| `sensitiveAttributes`   | Changing one of these attributes, at any depth, makes an update medium risk.                                                      |
+| `tagAttributes`         | Attributes that count as tags.                                                                                                    |
+| `noiseAttributes`       | Attributes ignored for every type.                                                                                                |
+| `noiseAttributesByType` | Attributes ignored for one type, keyed by type.                                                                                   |
+| `maxListed`             | How many items each list in the markdown shows before "…and N more".                                                              |
 
 Type and attribute entries accept `*` as a wildcard. An attribute entry also covers everything
 nested under it.
