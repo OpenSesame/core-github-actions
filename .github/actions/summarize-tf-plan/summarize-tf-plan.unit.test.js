@@ -516,12 +516,12 @@ describe('main', () => {
     expect(outputs).toContain(`markdown-path=${join(directory, 'out', 'tfplan-risk.md')}`);
   });
 
-  it('appends to the job summary only when asked', () => {
+  it('appends to the job summary by default and skips it when set to false', () => {
     writePlan([]);
-    main(environment({}));
+    main(environment({ 'INPUT_WRITE-STEP-SUMMARY': 'false' }));
     expect(() => readFileSync(join(directory, 'github_summary'), 'utf8')).toThrow();
 
-    main(environment({ 'INPUT_WRITE-STEP-SUMMARY': 'true' }));
+    main(environment({}));
     expect(readFileSync(join(directory, 'github_summary'), 'utf8')).toContain(
       'Terraform plan risk'
     );
@@ -576,7 +576,7 @@ describe('main', () => {
 
   it('keeps content of a malformed plan out of the logs, outputs, and reports', () => {
     writeFileSync(join(directory, 'plan.json'), `{"password": "${SECRET}" oops}`);
-    const env = environment({ 'INPUT_WRITE-STEP-SUMMARY': 'true' });
+    const env = environment({});
 
     const result = main(env);
 

@@ -26,9 +26,9 @@ inputs:
     required: false
     default: ''
   write-step-summary:
-    description: "'true' to also append the markdown to the job summary."
+    description: "'true' (the default) appends the markdown to the job summary. Set 'false' to skip it."
     required: false
-    default: 'false'
+    default: 'true'
 
 outputs:
   risk:

@@ -59,7 +59,7 @@ No GitHub permissions are required.
 | `rules-file`         | ❌       | JSON file whose lists add to the default rules. It never removes a default.                                                                                                |
 | `title`              | ❌       | Heading detail, usually the environment.                                                                                                                                   |
 | `output-directory`   | ❌       | Where `tfplan-risk.json` and `tfplan-risk.md` go. Defaults to a new directory under the runner's temp directory for each call, so two plans in one job do not share files. |
-| `write-step-summary` | ❌       | `true` to also append the markdown to the job summary. Default `false`.                                                                                                    |
+| `write-step-summary` | ❌       | `false` to skip appending the markdown to the job summary. Default `true`.                                                                                                 |
 
 ## 📤 Outputs
 
@@ -140,5 +140,4 @@ nested under it.
   with:
     plan-json: tfplan.json
     title: ${{ inputs.environment }}
-    write-step-summary: 'true'
 ```

@@ -609,7 +609,7 @@ const readInputs = environment => {
     rulesFile: input('rules-file'),
     title: input('title'),
     outputDirectory: input('output-directory'),
-    writeStepSummary: input('write-step-summary') === 'true',
+    writeStepSummary: input('write-step-summary').toLowerCase() !== 'false',
   };
 };
 
