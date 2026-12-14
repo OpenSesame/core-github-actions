@@ -19,13 +19,18 @@ const SEVERITY_ICONS = {
   MEDIUM: '🟡',
   LOW: '🟢',
   INFORMATIONAL: '⚪',
-  UNDEFINED: '❔',
 };
+const UNKNOWN_ICON = '❔';
 const PENDING_STATUSES = new Set(['IN_PROGRESS', 'PENDING']);
 // ACTIVE is the status of an image under Enhanced continuous scanning.
 const READY_STATUSES = new Set(['COMPLETE', 'ACTIVE']);
 const MAX_LISTED = 25;
 const MAX_BUFFER = 256 * 1024 * 1024;
+
+// Bad configuration fails the step even in report-only mode.
+class ConfigError extends Error {}
+
+class ScanTimeout extends Error {}
 
 const singleLine = text => String(text).replace(/[\r\n]+/g, ' ');
 const escapeCell = text => singleLine(text).replaceAll('|', String.raw`\|`);
@@ -56,12 +61,12 @@ const readInputs = environment => {
 };
 
 const validateInputs = inputs => {
-  if (!inputs.repository) throw new Error('The repository input is required');
+  if (!inputs.repository) throw new ConfigError('The repository input is required');
   if (Boolean(inputs.imageTag) === Boolean(inputs.imageDigest)) {
-    throw new Error('Set exactly one of image-tag and image-digest');
+    throw new ConfigError('Set exactly one of image-tag and image-digest');
   }
   if (inputs.failOnSeverity !== 'NONE' && !SEVERITIES.includes(inputs.failOnSeverity)) {
-    throw new Error(
+    throw new ConfigError(
       `fail-on-severity must be none, ${SEVERITIES.map(s => s.toLowerCase()).join(', ')}, not '${inputs.failOnSeverity.toLowerCase()}'`
     );
   }
@@ -69,7 +74,8 @@ const validateInputs = inputs => {
     ['timeout-seconds', inputs.timeoutSeconds],
     ['poll-interval-seconds', inputs.pollIntervalSeconds],
   ]) {
-    if (!Number.isFinite(value) || value <= 0) throw new Error(`${name} must be a positive number`);
+    if (!Number.isFinite(value) || value <= 0)
+      throw new ConfigError(`${name} must be a positive number`);
   }
 };
 
@@ -87,8 +93,11 @@ const describeArgs = (inputs, nextToken) => [
   ...(nextToken ? ['--next-token', nextToken] : []),
 ];
 
-const defaultRun = async args => {
-  const { stdout } = await execFileAsync('aws', args, { maxBuffer: MAX_BUFFER });
+const defaultRun = async (args, { timeoutMs = 0 } = {}) => {
+  const { stdout } = await execFileAsync('aws', args, {
+    maxBuffer: MAX_BUFFER,
+    timeout: timeoutMs,
+  });
   return stdout;
 };
 
@@ -97,38 +106,59 @@ const defaultSleep = milliseconds =>
     setTimeout(resolve, milliseconds);
   });
 
-// Reads every page of findings. The status and counts come from the first page.
-const fetchFindings = async (inputs, run) => {
-  let page = JSON.parse(await run(describeArgs(inputs)));
+const NOT_STARTED = {
+  status: 'NOT_STARTED',
+  description: '',
+  basic: [],
+  enhanced: [],
+  enhancedReported: false,
+};
+
+// Reads every page of findings. The status comes from the first page. Each request gets only the
+// time left before the deadline, so a hung AWS CLI call cannot outlast it.
+const fetchFindings = async (inputs, run, timeLeft) => {
+  const fetchPage = async nextToken => {
+    const timeoutMs = timeLeft();
+    if (timeoutMs <= 0) throw new ScanTimeout();
+    return JSON.parse(await run(describeArgs(inputs, nextToken), { timeoutMs }));
+  };
+  let page = await fetchPage();
   const result = {
     status: page.imageScanStatus?.status ?? 'UNKNOWN',
     description: page.imageScanStatus?.description ?? '',
     basic: [],
     enhanced: [],
-    counts: page.imageScanFindings?.findingSeverityCounts ?? {},
+    enhancedReported: false,
   };
   for (;;) {
     result.basic.push(...(page.imageScanFindings?.findings ?? []));
     result.enhanced.push(...(page.imageScanFindings?.enhancedFindings ?? []));
+    // An Enhanced response can carry an empty enhancedFindings list.
+    result.enhancedReported ||= Array.isArray(page.imageScanFindings?.enhancedFindings);
     if (!page.nextToken) return result;
-    page = JSON.parse(await run(describeArgs(inputs, page.nextToken)));
+    page = await fetchPage(page.nextToken);
   }
 };
 
-// Polls until the scan finishes. A scan that has not started yet is reported as NOT_STARTED,
-// since ECR returns ScanNotFoundException until the scan record exists.
+// Polls until the scan finishes or the timeout runs out. A scan that has not started yet is
+// reported as NOT_STARTED, since ECR returns ScanNotFoundException until the scan record exists.
 const waitForScan = async (inputs, { run, sleep, now }) => {
   const deadline = now() + inputs.timeoutSeconds * 1000;
-  let last = { status: 'NOT_STARTED' };
+  const timeLeft = () => deadline - now();
+  let last = NOT_STARTED;
   for (;;) {
     try {
-      last = await fetchFindings(inputs, run);
+      last = await fetchFindings(inputs, run, timeLeft);
       if (!PENDING_STATUSES.has(last.status)) return last;
     } catch (error) {
+      if (error instanceof ScanTimeout || error?.killed === true) {
+        return { ...last, timedOut: true };
+      }
       if (!String(error?.stderr ?? error?.message).includes('ScanNotFoundException')) throw error;
     }
-    if (now() + inputs.pollIntervalSeconds * 1000 > deadline) return { ...last, timedOut: true };
-    await sleep(inputs.pollIntervalSeconds * 1000);
+    const remaining = timeLeft();
+    if (remaining <= 0) return { ...last, timedOut: true };
+    await sleep(Math.min(inputs.pollIntervalSeconds * 1000, remaining));
   }
 };
 
@@ -192,7 +222,8 @@ const isBlocking = (finding, { failOnSeverity, fixableOnly }) =>
   !(fixableOnly && finding.fixable === false);
 
 const evaluate = (inputs, scan) => {
-  const enhanced = scan.enhanced.length > 0;
+  // ACTIVE is Enhanced continuous scanning, so the type does not depend on the finding count.
+  const enhanced = scan.status === 'ACTIVE' || scan.enhancedReported || scan.enhanced.length > 0;
   const base = {
     status: scan.status,
     scanType: enhanced ? 'enhanced' : 'basic',
@@ -226,11 +257,18 @@ const imageName = ({ repository, imageTag, imageDigest }) =>
 const thresholdLabel = ({ failOnSeverity, fixableOnly }) =>
   fixableOnly ? `${failOnSeverity} (fixable only)` : failOnSeverity;
 
+// Known severities always show. Others, such as Inspector's UNTRIAGED, show when they have
+// findings, so the table always adds up to counts-json.
 const severityRows = counts =>
-  [...SEVERITIES, 'UNDEFINED']
-    .sort((a, b) => rankOf(b) - rankOf(a))
-    .filter(severity => severity !== 'UNDEFINED' || counts[severity] > 0)
-    .map(severity => `| ${SEVERITY_ICONS[severity]} ${severity} | ${counts[severity] ?? 0} |`);
+  [
+    ...SEVERITIES,
+    ...Object.keys(counts)
+      .filter(severity => !(severity in SEVERITY_RANK))
+      .sort((a, b) => a.localeCompare(b)),
+  ].map(
+    severity =>
+      `| ${SEVERITY_ICONS[severity] ?? UNKNOWN_ICON} ${escapeCell(severity)} | ${counts[severity] ?? 0} |`
+  );
 
 const findingRow = finding => {
   const id = finding.url ? `[${escapeCell(finding.id)}](${finding.url})` : escapeCell(finding.id);
@@ -338,17 +376,18 @@ const reportOutcome = (inputs, result) => {
   return true;
 };
 
-const entrypoint = async () => {
+const entrypoint = async (environment = process.env, dependencies = undefined) => {
   try {
-    const result = await main();
+    const result = await main(environment, dependencies);
     if (result.failed) process.exitCode = 1;
   } catch (error) {
-    // Report-only is the default, so an unreadable scan only fails when a threshold is set.
-    const gating =
-      (process.env['INPUT_FAIL-ON-SEVERITY'] ?? 'none').trim().toLowerCase() !== 'none';
+    // Bad configuration always fails. Scan and AWS problems are report-only unless a threshold
+    // is set, using the same parsed threshold as the rest of the action.
+    const failing =
+      error instanceof ConfigError || readInputs(environment).failOnSeverity !== 'NONE';
     const message = singleLine(error?.stderr || error?.message || error);
-    console.log(`::${gating ? 'error' : 'warning'} title=ECR image scan::${message}`);
-    if (gating) process.exitCode = 1;
+    console.log(`::${failing ? 'error' : 'warning'} title=ECR image scan::${message}`);
+    if (failing) process.exitCode = 1;
   }
 };
 
@@ -358,6 +397,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  ConfigError,
+  entrypoint,
   evaluate,
   isBlocking,
   main,

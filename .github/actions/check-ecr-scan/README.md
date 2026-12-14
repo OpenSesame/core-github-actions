@@ -9,7 +9,7 @@ Run it after the image push, with AWS credentials that allow `ecr:DescribeImageS
 The runner needs the AWS CLI.
 
 ```yaml
-- uses: OpenSesame/core-github-actions/.github/actions/check-ecr-scan@actions/check-ecr-scan/v1.0.0
+- uses: OpenSesame/core-github-actions/.github/actions/check-ecr-scan@<immutable-commit-sha> # actions/check-ecr-scan/1.0.0
   with:
     repository: idp-api
     image-tag: ${{ github.sha }}
@@ -47,7 +47,12 @@ The runner needs the AWS CLI.
 
 ## Behavior
 
-- Report-only: findings, a scan that times out, or a scan that fails never fail the step.
+- Report-only: findings, a scan that times out or fails, or an AWS error never fail the step.
 - With `fail-on-severity` set, the step fails on a finding at or above it, and also when the scan
   cannot be read, so a missing scan is never a pass.
-- A scan ECR has not started yet is waited for until `timeout-seconds`.
+- Invalid inputs, such as no image or a bad `fail-on-severity`, always fail the step.
+- `timeout-seconds` covers the whole wait, including each AWS call. A scan ECR has not started yet
+  is waited for until then.
+- `UNTRIAGED` and other unrecognized severities are listed but never block.
+- `scan-type` is `enhanced` for an `ACTIVE` scan or one that returns Inspector findings. A clean
+  scan-on-push Enhanced scan that ends as `COMPLETE` reads as `basic`.

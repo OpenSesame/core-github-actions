@@ -2,6 +2,8 @@ const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const {
+  ConfigError,
+  entrypoint,
   evaluate,
   isBlocking,
   main,
@@ -72,7 +74,9 @@ describe('readInputs and validateInputs', () => {
     [{ 'INPUT_TIMEOUT-SECONDS': '0' }, /timeout-seconds must be a positive number/],
     [{ 'INPUT_POLL-INTERVAL-SECONDS': 'x' }, /poll-interval-seconds must be a positive number/],
   ])('rejects %j', (overrides, message) => {
-    expect(() => validateInputs(readInputs({ ...baseEnvironment, ...overrides }))).toThrow(message);
+    const validate = () => validateInputs(readInputs({ ...baseEnvironment, ...overrides }));
+    expect(validate).toThrow(message);
+    expect(validate).toThrow(ConfigError);
   });
 });
 
@@ -156,6 +160,37 @@ describe('evaluate and renderMarkdown', () => {
     expect(markdown).toContain('| 🟠 HIGH | 1 |');
     expect(markdown).toContain(String.raw`CVE-1\|x`);
     expect(markdown).toContain('❌ 1 finding at or above HIGH.');
+  });
+
+  it.each([
+    ['a clean ACTIVE scan', { status: 'ACTIVE', basic: [], enhanced: [] }, 'enhanced'],
+    [
+      'an empty enhancedFindings list',
+      { status: 'COMPLETE', basic: [], enhanced: [], enhancedReported: true },
+      'enhanced',
+    ],
+    ['a clean Basic scan', { status: 'COMPLETE', basic: [], enhanced: [] }, 'basic'],
+  ])('labels %s by scan mode, not finding count', (_name, scan, scanType) => {
+    const result = evaluate(scanInputs(), scan);
+    expect(result.scanType).toBe(scanType);
+    expect(renderMarkdown(scanInputs(), result)).toContain(`${scanType} scanning`);
+  });
+
+  it('shows UNTRIAGED and unknown severities so the table matches counts-json', () => {
+    const result = evaluate(scanInputs(), {
+      status: 'ACTIVE',
+      basic: [],
+      enhanced: [
+        enhancedFinding('CVE-1', 'UNTRIAGED', 'NO'),
+        enhancedFinding('CVE-2', 'ODD|ONE', 'NO'),
+      ],
+    });
+    const markdown = renderMarkdown(scanInputs(), result);
+    expect(markdown).toContain('| ❔ UNTRIAGED | 1 |');
+    expect(markdown).toContain(String.raw`| ❔ ODD\|ONE | 1 |`);
+    expect(
+      isBlocking({ severity: 'UNTRIAGED' }, { failOnSeverity: 'LOW', fixableOnly: false })
+    ).toBe(false);
   });
 
   it('says a clean scan passed', () => {
@@ -292,6 +327,123 @@ describe('main', () => {
       { run, sleep, now }
     );
     expect(gating.failed).toBe(true);
+  });
+
+  describe('deadline', () => {
+    const notFound = Object.assign(new Error('failed'), { stderr: 'ScanNotFoundException' });
+    // A fake clock that only sleeping advances.
+    const fakeClock = () => {
+      let time = 0;
+      return {
+        now: () => time,
+        sleep: jest.fn(async milliseconds => {
+          time += milliseconds;
+        }),
+      };
+    };
+
+    it('reports TIMED_OUT with outputs and a summary when the scan never registers', async () => {
+      const { now, sleep: tick } = fakeClock();
+      const run = async () => {
+        throw notFound;
+      };
+      const reportOnly = await main(
+        { ...environment, 'INPUT_TIMEOUT-SECONDS': '30' },
+        { run, sleep: tick, now }
+      );
+      expect(reportOnly).toMatchObject({ failed: false, status: 'TIMED_OUT' });
+      expect(outputs()['scan-status']).toBe('TIMED_OUT');
+      expect(readFileSync(environment.GITHUB_STEP_SUMMARY, 'utf8')).toContain(
+        'did not finish within 30 seconds'
+      );
+
+      const clock = fakeClock();
+      const blocking = await main(
+        { ...environment, 'INPUT_TIMEOUT-SECONDS': '30', 'INPUT_FAIL-ON-SEVERITY': 'high' },
+        { run, sleep: clock.sleep, now: clock.now }
+      );
+      expect(blocking).toMatchObject({ failed: true, status: 'TIMED_OUT' });
+    });
+
+    it('waits out the remaining time when it is shorter than the poll interval', async () => {
+      const { now, sleep: tick } = fakeClock();
+      const run = async () => page('IN_PROGRESS');
+      const result = await main(
+        { ...environment, 'INPUT_TIMEOUT-SECONDS': '5' },
+        { run, sleep: tick, now }
+      );
+      expect(tick.mock.calls).toEqual([[5000]]);
+      expect(result.status).toBe('TIMED_OUT');
+    });
+
+    it('gives each AWS call only the time left', async () => {
+      const run = jest.fn(async () => page('COMPLETE'));
+      await main({ ...environment, 'INPUT_TIMEOUT-SECONDS': '5' }, { run, sleep, now: () => 0 });
+      expect(run.mock.calls[0][1]).toEqual({ timeoutMs: 5000 });
+    });
+
+    it('treats a killed AWS call as a timeout', async () => {
+      const run = async () => {
+        throw Object.assign(new Error('timed out'), { killed: true });
+      };
+      const result = await main(environment, { run, sleep, now: () => 0 });
+      expect(result).toMatchObject({ failed: false, status: 'TIMED_OUT' });
+    });
+
+    it('stops reading pages once the deadline has passed', async () => {
+      let time = 0;
+      const run = jest.fn(async () => {
+        time += 6000;
+        return page('COMPLETE', { findings: [basicFinding('CVE-1', 'LOW')], nextToken: 'next' });
+      });
+      const result = await main(
+        { ...environment, 'INPUT_TIMEOUT-SECONDS': '5' },
+        { run, sleep, now: () => time }
+      );
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(result.status).toBe('TIMED_OUT');
+    });
+  });
+
+  describe('entrypoint', () => {
+    const savedExitCode = process.exitCode;
+    const awsError = async () => {
+      throw Object.assign(new Error('denied'), { stderr: 'AccessDeniedException' });
+    };
+
+    beforeEach(() => {
+      process.exitCode = undefined;
+    });
+
+    afterAll(() => {
+      process.exitCode = savedExitCode;
+    });
+
+    it.each([
+      ['no image', { ...baseEnvironment, 'INPUT_IMAGE-TAG': '' }],
+      ['a bad threshold', { ...baseEnvironment, 'INPUT_FAIL-ON-SEVERITY': 'severe' }],
+    ])('fails on invalid input (%s) even in report-only mode', async (_name, input) => {
+      await entrypoint({ ...environment, ...input }, { run: awsError, sleep });
+      expect(process.exitCode).toBe(1);
+      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('::error'));
+    });
+
+    it('keeps AWS errors report-only for an empty or missing threshold', async () => {
+      await entrypoint(
+        { ...environment, 'INPUT_FAIL-ON-SEVERITY': '  ' },
+        { run: awsError, sleep }
+      );
+      expect(process.exitCode).toBeUndefined();
+      expect(console.log).toHaveBeenCalledWith(expect.stringContaining('::warning'));
+    });
+
+    it('fails on AWS errors when a threshold is set', async () => {
+      await entrypoint(
+        { ...environment, 'INPUT_FAIL-ON-SEVERITY': 'high' },
+        { run: awsError, sleep }
+      );
+      expect(process.exitCode).toBe(1);
+    });
   });
 
   it('rethrows AWS errors other than a missing scan', async () => {
