@@ -2,6 +2,18 @@
 
 All notable changes to the **tf_plan_single_root** reusable workflow are documented in this file.
 
+## 1.2.0
+
+### Added
+
+- `summarize-risk` input, `true` by default. After the plan, the workflow runs `summarize-tf-plan`
+  1.0.0, which adds a summary of meaningful changes versus tag-only and noise changes, with a risk
+  rating, to the job summary, and uploads `tfplan-risk.json` as `terraform-plan-risk-<environment>`.
+  It is advisory and never fails the job. The plan JSON is kept in the runner's temp directory and
+  deleted at the end of the job.
+- `plan-risk` output with the highest risk tier: `none`, `low`, `medium`, `high`, or `unknown`.
+  Empty when `summarize-risk` is `false`.
+
 ## 1.1.0
 
 ### Added
