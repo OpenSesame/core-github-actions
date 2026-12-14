@@ -1,0 +1,72 @@
+name: Check ECR image scan
+description: >-
+  Waits for the ECR scan of a pushed image, reads its findings (Basic or Enhanced), and writes a
+  Security Scan Results summary. Report-only by default; set fail-on-severity to block. Needs the
+  AWS CLI and credentials that allow ecr:DescribeImageScanFindings.
+
+inputs:
+  repository:
+    description: ECR repository name, without the registry host.
+    required: true
+  image-tag:
+    description: Image tag to check. Set exactly one of image-tag and image-digest.
+    required: false
+    default: ''
+  image-digest:
+    description: Image digest to check, such as sha256:abc. Set exactly one of image-tag and image-digest.
+    required: false
+    default: ''
+  registry-id:
+    description: AWS account ID that owns the registry. Defaults to the caller's account.
+    required: false
+    default: ''
+  region:
+    description: AWS region of the repository. Defaults to the AWS CLI's configured region.
+    required: false
+    default: ''
+  timeout-seconds:
+    description: How long to wait for the scan to finish.
+    required: false
+    default: '600'
+  poll-interval-seconds:
+    description: Seconds between checks while the scan is running.
+    required: false
+    default: '10'
+  fail-on-severity:
+    description: >-
+      Fail the step when a finding is at or above this severity (critical, high, medium, low,
+      informational). 'none' (the default) never fails on findings or on an unreadable scan.
+    required: false
+    default: none
+  fixable-only:
+    description: >-
+      'true' ignores findings that Enhanced scanning says have no fix when checking
+      fail-on-severity. Basic findings carry no fix information, so they still count.
+    required: false
+    default: 'false'
+  title:
+    description: Heading detail for the summary, such as the environment or image name.
+    required: false
+    default: ''
+  write-step-summary:
+    description: "'true' (the default) appends the summary to the job summary. Set 'false' to skip it."
+    required: false
+    default: 'true'
+
+outputs:
+  scan-status:
+    description: Scan status, such as COMPLETE or ACTIVE. TIMED_OUT when the scan did not finish.
+  scan-type:
+    description: basic or enhanced.
+  highest-severity:
+    description: Highest severity found, or NONE.
+  findings-count:
+    description: Number of findings.
+  blocking-count:
+    description: Number of findings at or above fail-on-severity (0 when it is none).
+  counts-json:
+    description: JSON object of finding counts by severity.
+
+runs:
+  using: node24
+  main: check-ecr-scan.js
