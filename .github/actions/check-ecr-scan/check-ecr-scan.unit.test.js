@@ -382,6 +382,15 @@ describe('main', () => {
       expect(run.mock.calls[0][1]).toEqual({ timeoutMs: 5000 });
     });
 
+    it('passes whole milliseconds to the AWS call for a fractional timeout', async () => {
+      const run = jest.fn(async () => page('COMPLETE'));
+      await main(
+        { ...environment, 'INPUT_TIMEOUT-SECONDS': '5.0005' },
+        { run, sleep, now: () => 0 }
+      );
+      expect(run.mock.calls[0][1]).toEqual({ timeoutMs: 5001 });
+    });
+
     it('treats a killed AWS call as a timeout', async () => {
       const run = async () => {
         throw Object.assign(new Error('timed out'), { killed: true });

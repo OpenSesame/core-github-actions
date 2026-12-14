@@ -118,8 +118,10 @@ const NOT_STARTED = {
 // time left before the deadline, so a hung AWS CLI call cannot outlast it.
 const fetchFindings = async (inputs, run, timeLeft) => {
   const fetchPage = async nextToken => {
-    const timeoutMs = timeLeft();
-    if (timeoutMs <= 0) throw new ScanTimeout();
+    const remaining = timeLeft();
+    if (remaining <= 0) throw new ScanTimeout();
+    // execFile accepts only whole milliseconds, and a positive budget must not round to zero.
+    const timeoutMs = Math.ceil(remaining);
     return JSON.parse(await run(describeArgs(inputs, nextToken), { timeoutMs }));
   };
   let page = await fetchPage();
