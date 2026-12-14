@@ -9,9 +9,8 @@
       "qualified_arn",
       "qualified_invoke_arn"
     ],
-    "aws_ecs_service": ["task_definition"],
-    "aws_s3_object": ["etag", "version_id"],
-    "aws_s3_bucket_object": ["etag", "version_id"]
+    "aws_s3_object": ["version_id"],
+    "aws_s3_bucket_object": ["version_id"]
   },
   "statefulTypes": [
     "aws_db_instance",

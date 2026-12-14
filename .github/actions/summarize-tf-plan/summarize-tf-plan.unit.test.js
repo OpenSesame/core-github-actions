@@ -9,7 +9,10 @@ const {
   mergeRules,
   renderMarkdown,
   summarizePlan,
+  validatePlan,
 } = require('./summarize-tf-plan');
+
+const PLAN_ENVELOPE = { format_version: '1.2', planned_values: {} };
 
 const SECRET = 'hunter2-do-not-print';
 
@@ -24,7 +27,9 @@ const resource = (address, actions, { before = {}, after = {}, action_reason, ..
 });
 
 const summarize = (resourceChanges, extra = {}) =>
-  summarizePlan({ resource_changes: resourceChanges, ...extra }, rules, { title: 'dev' });
+  summarizePlan({ ...PLAN_ENVELOPE, resource_changes: resourceChanges, ...extra }, rules, {
+    title: 'dev',
+  });
 
 describe('collectChanges', () => {
   const diff = (before, after, unknown) => {
@@ -120,16 +125,16 @@ describe('summarizePlan', () => {
 
   it('applies per-type noise only to that type', () => {
     const result = summarize([
-      resource('aws_ecs_service.a', ['update'], {
-        before: { task_definition: 'a:1' },
-        after: { task_definition: 'a:2' },
+      resource('aws_s3_object.a', ['update'], {
+        before: { version_id: 'v1' },
+        after: { version_id: 'v2' },
       }),
       resource('aws_instance.b', ['update'], {
-        before: { task_definition: 'a:1' },
-        after: { task_definition: 'a:2' },
+        before: { version_id: 'v1' },
+        after: { version_id: 'v2' },
       }),
     ]);
-    expect(result.noiseOnly).toEqual(['aws_ecs_service.a']);
+    expect(result.noiseOnly).toEqual(['aws_s3_object.a']);
     expect(result.findings.map(({ address }) => address)).toEqual(['aws_instance.b']);
   });
 
@@ -189,6 +194,33 @@ describe('summarizePlan', () => {
       'settings',
       'settings.kms_key_id (known after apply)',
     ]);
+  });
+
+  it('sees a known security-relevant child when a block is added', () => {
+    const result = summarize([
+      resource('aws_launch_template.a', ['update'], {
+        before: { block_device_mappings: [] },
+        after: { block_device_mappings: [{ ebs: [{ kms_key_id: 'key-1', volume_size: 10 }] }] },
+      }),
+    ]);
+    expect(result.risk).toBe('medium');
+    expect(result.findings[0].attributes).toContain('block_device_mappings.ebs.kms_key_id');
+  });
+
+  it('rates an ECS task definition change and an S3 etag change as meaningful', () => {
+    const result = summarize([
+      resource('aws_ecs_service.a', ['update'], {
+        before: { task_definition: 'a:1' },
+        after: { task_definition: 'a:2' },
+      }),
+      resource('aws_s3_object.b', ['update'], {
+        before: { etag: 'x' },
+        after: { etag: 'y' },
+      }),
+    ]);
+    expect(result.noiseOnly).toEqual([]);
+    expect(result.risk).toBe('low');
+    expect(result.findings).toHaveLength(2);
   });
 
   it('keeps an update to a nested attribute that is not security-relevant low', () => {
@@ -328,6 +360,24 @@ describe('summarizePlan', () => {
   });
 });
 
+describe('validatePlan', () => {
+  it('accepts a complete plan, with or without changes', () => {
+    expect(() => validatePlan({ ...PLAN_ENVELOPE, complete: true })).not.toThrow();
+    expect(() => validatePlan({ format_version: '1.2', resource_changes: [] })).not.toThrow();
+  });
+
+  it.each([
+    ['a state snapshot', { format_version: '1.0', values: { root_module: {} } }],
+    ['an unsupported format', { ...PLAN_ENVELOPE, format_version: '2.0' }],
+    ['a missing format version', { planned_values: {} }],
+    ['an errored plan', { ...PLAN_ENVELOPE, errored: true }],
+    ['an incomplete plan', { ...PLAN_ENVELOPE, complete: false }],
+    ['a plan with provider actions', { ...PLAN_ENVELOPE, action_invocations: [{}] }],
+  ])('rejects %s', (_name, plan) => {
+    expect(() => validatePlan(plan)).toThrow();
+  });
+});
+
 describe('mergeRules', () => {
   const base = readJson();
 
@@ -338,15 +388,12 @@ describe('mergeRules', () => {
   it('adds to the defaults without removing any', () => {
     const merged = mergeRules(base, {
       statefulTypes: ['aws_custom_db'],
-      noiseAttributesByType: { aws_ecs_service: ['desired_count'], aws_custom: ['x'] },
+      noiseAttributesByType: { aws_s3_object: ['content_type'], aws_custom: ['x'] },
     });
     expect(merged.statefulTypes).toEqual(
       expect.arrayContaining(['aws_db_instance', 'aws_custom_db'])
     );
-    expect(merged.noiseAttributesByType.aws_ecs_service).toEqual([
-      'task_definition',
-      'desired_count',
-    ]);
+    expect(merged.noiseAttributesByType.aws_s3_object).toEqual(['version_id', 'content_type']);
     expect(merged.noiseAttributesByType.aws_custom).toEqual(['x']);
   });
 
@@ -449,7 +496,7 @@ describe('main', () => {
   const writePlan = resourceChanges =>
     writeFileSync(
       join(directory, 'plan.json'),
-      JSON.stringify({ resource_changes: resourceChanges })
+      JSON.stringify({ ...PLAN_ENVELOPE, resource_changes: resourceChanges })
     );
 
   it('writes the risk file, the markdown, and the outputs', () => {
@@ -488,6 +535,25 @@ describe('main', () => {
       JSON.stringify({ lowRiskTypes: ['aws_custom_db'], statefulTypes: ['aws_custom_db'] })
     );
     expect(main(environment({ 'INPUT_RULES-FILE': rulesFile })).risk).toBe('high');
+  });
+
+  it('reports unknown for an errored plan instead of none', () => {
+    writeFileSync(
+      join(directory, 'plan.json'),
+      JSON.stringify({ ...PLAN_ENVELOPE, errored: true, resource_changes: [] })
+    );
+    expect(main(environment({})).risk).toBe('unknown');
+  });
+
+  it('gives each call its own report directory by default', () => {
+    const env = environment({ 'INPUT_OUTPUT-DIRECTORY': '' }, { RUNNER_TEMP: directory });
+    writePlan([resource('aws_db_instance.a', ['delete'])]);
+    expect(main(env).risk).toBe('high');
+    writePlan([]);
+    expect(main(env).risk).toBe('none');
+    const paths = readFileSync(env.GITHUB_OUTPUT, 'utf8').match(/^risk-json-path=.*$/gm);
+    expect(paths).toHaveLength(2);
+    expect(new Set(paths).size).toBe(2);
   });
 
   it('applies a rules file', () => {

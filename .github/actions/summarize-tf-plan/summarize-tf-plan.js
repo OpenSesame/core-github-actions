@@ -11,7 +11,8 @@
 // values. Addresses and paths can still hold for_each or map keys. It is advisory: a failure is
 // reported as risk "unknown" with a warning, and never fails the step.
 
-const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 
@@ -196,6 +197,23 @@ const collectUnknownChanges = (unknown, path, changes) => {
   }
 };
 
+// Records the known leaves inside a container that appeared, disappeared, or changed type, so a
+// nested attribute such as kms_key_id is judged by its own path and not hidden by its parent.
+const collectContainerLeaves = (value, path, changes) => {
+  if (Array.isArray(value)) {
+    for (const item of value) collectContainerLeaves(item, path, changes);
+  } else if (isObject(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      const childPath = path ? `${path}.${key}` : key;
+      if (isObject(child) || Array.isArray(child))
+        collectContainerLeaves(child, childPath, changes);
+      else if (child !== null && child !== undefined) {
+        changes.push({ path: childPath, computed: false });
+      }
+    }
+  }
+};
+
 const collectChanges = (before, after, unknown, path, changes) => {
   if (unknown === true) {
     changes.push({ path, computed: true });
@@ -204,7 +222,11 @@ const collectChanges = (before, after, unknown, path, changes) => {
   } else if (Array.isArray(before) && Array.isArray(after)) {
     collectListChanges(before, after, unknown, path, changes);
   } else {
-    if (!isDeepStrictEqual(before, after)) changes.push({ path, computed: false });
+    if (!isDeepStrictEqual(before, after)) {
+      changes.push({ path, computed: false });
+      collectContainerLeaves(before, path, changes);
+      collectContainerLeaves(after, path, changes);
+    }
     collectUnknownChanges(unknown, path, changes);
   }
 };
@@ -384,6 +406,26 @@ const summarizeDrift = (plan, rules) =>
     .map(item => classifyResource(item, rules))
     .filter(entry => entry?.category === 'finding')
     .map(({ address, type, action, attributes }) => ({ address, type, action, attributes }));
+
+// Refuses input that cannot support an assessment, so it is reported as unknown and never as a
+// clean plan: a state snapshot, an unsupported format, an errored or incomplete plan, or a plan
+// that invokes provider actions, which resource_changes does not describe.
+const validatePlan = plan => {
+  if (!isObject(plan)) throw new Error('The plan JSON must be an object');
+  if (!/^1\.\d+$/.test(String(plan.format_version ?? ''))) {
+    throw new Error('The input is not a supported Terraform plan (format_version 1.x)');
+  }
+  if (!Array.isArray(plan.resource_changes) && !isObject(plan.planned_values)) {
+    throw new Error(
+      'The input is not a Terraform plan: it has no resource_changes or planned_values'
+    );
+  }
+  if (plan.errored === true) throw new Error('The plan is marked errored');
+  if (plan.complete === false) throw new Error('The plan is marked incomplete');
+  if (Array.isArray(plan.action_invocations) && plan.action_invocations.length > 0) {
+    throw new Error('The plan invokes provider actions, which this summary does not assess');
+  }
+};
 
 const summarizePlan = (plan, rules, { title = '' } = {}) => {
   if (!isObject(plan)) throw new Error('The plan JSON must be an object');
@@ -566,7 +608,7 @@ const readInputs = environment => {
     planJson: input('plan-json'),
     rulesFile: input('rules-file'),
     title: input('title'),
-    outputDirectory: input('output-directory') || environment.RUNNER_TEMP || process.cwd(),
+    outputDirectory: input('output-directory'),
     writeStepSummary: input('write-step-summary') === 'true',
   };
 };
@@ -575,7 +617,9 @@ const analyze = ({ planJson, rulesFile, title }) => {
   try {
     if (!planJson) throw new Error('The plan-json input is required');
     const rules = loadRules(rulesFile);
-    const result = summarizePlan(readJson(planJson), compileRules(rules), { title });
+    const plan = readJson(planJson);
+    validatePlan(plan);
+    const result = summarizePlan(plan, compileRules(rules), { title });
     return { result, maxListed: rules.maxListed };
   } catch (error) {
     console.log(`::warning title=Summarize Terraform plan::${singleLine(error.message)}`);
@@ -593,6 +637,9 @@ const writeOutputs = (environment, values) => {
   );
 };
 
+const makeReportDirectory = environment =>
+  mkdtempSync(join(environment.RUNNER_TEMP || tmpdir(), 'tfplan-risk-'));
+
 const main = (environment = process.env) => {
   const inputs = readInputs(environment);
   const { result, maxListed } = analyze(inputs);
@@ -601,9 +648,12 @@ const main = (environment = process.env) => {
   // Publish the fallback first: if writing the reports fails, the step still has a risk output,
   // and the real outputs below replace it (the last value written for a name wins).
   writeOutputs(environment, { risk: 'unknown' });
-  mkdirSync(inputs.outputDirectory, { recursive: true });
-  const riskJsonPath = join(inputs.outputDirectory, 'tfplan-risk.json');
-  const markdownPath = join(inputs.outputDirectory, 'tfplan-risk.md');
+  // Without an explicit directory each call gets its own, so two plans in one job cannot
+  // overwrite each other's reports.
+  const outputDirectory = inputs.outputDirectory || makeReportDirectory(environment);
+  mkdirSync(outputDirectory, { recursive: true });
+  const riskJsonPath = join(outputDirectory, 'tfplan-risk.json');
+  const markdownPath = join(outputDirectory, 'tfplan-risk.md');
   writeFileSync(riskJsonPath, `${JSON.stringify(result, null, 2)}\n`);
   writeFileSync(markdownPath, `${markdown}\n`);
 
@@ -643,4 +693,5 @@ module.exports = {
   readInputs,
   renderMarkdown,
   summarizePlan,
+  validatePlan,
 };

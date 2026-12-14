@@ -17,6 +17,9 @@ can read later.
 - **Advisory.** The action never fails the step. If the plan cannot be read, the risk is `unknown`
   and a warning is logged. If the reports cannot be written, for example because `output-directory`
   is a file, the `risk` output is still set to `unknown` and the path outputs are empty.
+- **Strict input.** A state snapshot, an unsupported `format_version`, a plan marked `errored` or
+  `complete: false`, and a plan with `action_invocations` (provider actions) are reported as
+  `unknown`, never as `none`. `none` means a valid, complete plan with no meaningful change.
 - **Heuristic.** The tiers come from the rules, not from knowing what is safe. Treat `none` and
   `low` as "nothing alarming found", not as proof.
 - **Computed values.** An attribute that is only known after apply is reported as meaningful unless
@@ -50,13 +53,13 @@ No GitHub permissions are required.
 
 ## ⚙️ Inputs
 
-| Name                 | Required | Description                                                                                |
-| -------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `plan-json`          | ✅       | Path to the plan JSON from `terraform show -json`.                                         |
-| `rules-file`         | ❌       | JSON file whose lists add to the default rules. It never removes a default.                |
-| `title`              | ❌       | Heading detail, usually the environment.                                                   |
-| `output-directory`   | ❌       | Where `tfplan-risk.json` and `tfplan-risk.md` go. Defaults to the runner's temp directory. |
-| `write-step-summary` | ❌       | `true` to also append the markdown to the job summary. Default `false`.                    |
+| Name                 | Required | Description                                                                                                                                                                |
+| -------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan-json`          | ✅       | Path to the plan JSON from `terraform show -json`.                                                                                                                         |
+| `rules-file`         | ❌       | JSON file whose lists add to the default rules. It never removes a default.                                                                                                |
+| `title`              | ❌       | Heading detail, usually the environment.                                                                                                                                   |
+| `output-directory`   | ❌       | Where `tfplan-risk.json` and `tfplan-risk.md` go. Defaults to a new directory under the runner's temp directory for each call, so two plans in one job do not share files. |
+| `write-step-summary` | ❌       | `true` to also append the markdown to the job summary. Default `false`.                                                                                                    |
 
 ## 📤 Outputs
 
@@ -137,7 +140,5 @@ nested under it.
   with:
     plan-json: tfplan.json
     title: ${{ inputs.environment }}
-
-- name: Show the summary
-  run: cat "${{ steps.summarize.outputs.markdown-path }}" >> "$GITHUB_STEP_SUMMARY"
+    write-step-summary: 'true'
 ```
