@@ -1,15 +1,15 @@
 {
-  "validatorVersion": "0.14.1",
+  "validatorVersion": "0.17.0",
   "standardId": "core-services-ai-ready-repository",
-  "standardVersion": "0.14.1",
+  "standardVersion": "0.17.0",
   "sourceRepository": "OpenSesame/core-services-ai-tooling",
-  "sourceCommit": "41300ef002ee4af0dd9862d4f29c74c482dd61ad",
+  "sourceCommit": "16cde749da7590ac9f3d92b88a3c6708fc96343e",
   "managedFiles": {
-    ".core-services/README.md": "bb1c365482c9652a17b81bd8e734db0f03164b0398e9a9edf3f7ed1b113992de",
-    ".core-services/generated/validate-repo.mjs": "b6045884b9f3a6ae9b24d8ead9e55f9dc0aac4c8d93bff7b5ecae481240ff186",
-    ".core-services/repository-contract.schema.json": "39bb3640e45e58865a4b0b916820a0bf48735577b0172356486ef02fd024ef7b",
-    ".core-services/repository-standard.json": "29b3eb40dfd08fe5db6fd0773e5c75cfae3e7eb2b19e1334047554740ff6c6e7",
+    ".core-services/README.md": "067df0eadf2fb30b2884e1aa0ee64c6f7c3df0cb5e6b9d9e173caff071c36eb8",
+    ".core-services/generated/validate-repo.mjs": "77863740cd1f330b0dcaa1b5abac913e333a07ffc0632233454590c72ad3af4f",
+    ".core-services/repository-contract.schema.json": "b9d02d8bc3fdcfd5ab182d58a5636641a4dd62e19b8edf2fd7213831d6f61881",
+    ".core-services/repository-standard.json": "b4f8e6900c1312680ab65a660ebb0702f208eb12c1ae1c9ab7223977ec79f045",
     ".core-services/templates/contract-exception.example.json": "4de592c6a5588db9233a0f20ba2a73d661a1c1835dbeab7a769d6f5d0d5292de",
-    ".core-services/templates/repository-contract.minimal.json": "ce9a21a8fd58b05a2cd890d3ca3b6610c98bb71398be0dbdbbfb99a325b97d84"
+    ".core-services/templates/repository-contract.minimal.json": "58e0608a5e2c9741ce86a07276db8373b2f8b7fc0c718cbc9bf6074f89519a40"
   }
 }

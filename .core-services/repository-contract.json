@@ -2,7 +2,7 @@
   "standard": {
     "path": ".core-services/repository-standard.json",
     "id": "core-services-ai-ready-repository",
-    "version": "0.14.1"
+    "version": "0.17.0"
   },
   "exceptions": [
     {
@@ -33,7 +33,8 @@
         ".github/workflows/trigger_workflow_and_wait.yml"
       ],
       "rationale": "These are the reusable workflows core-github-actions publishes. Consumers call them by file name and the release tags are named after them, so an on_call_ prefix would break every caller, and new published workflows keep the same naming so the set stays consistent.",
-      "owner": "@OpenSesame/core-domain-operators"
+      "owner": "@OpenSesame/core-domain-operators",
+      "reviewBy": "never"
     },
     {
       "id": "no-runtime-dependencies",
@@ -41,7 +42,9 @@
       "paths": [".github/workflows/on_push_ci.yml"],
       "rationale": "Every dependency here is a devDependency, which run_npm_audit omits, so the job would audit nothing. App CI runs npm run audit:npm on the full tree instead.",
       "owner": "@OpenSesame/core-domain-operators",
-      "isWarning": true
+      "isWarning": true,
+      "reviewBy": "2027-06-30"
     }
-  ]
+  ],
+  "deployKind": "library"
 }

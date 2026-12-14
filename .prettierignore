@@ -1,2 +1,5 @@
+# Markdown formatting is owned by markdownlint.
+**/*.md
+
 .core-services/*
 !.core-services/repository-contract.json

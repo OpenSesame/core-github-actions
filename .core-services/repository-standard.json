@@ -1,9 +1,9 @@
 {
   "standard": {
     "id": "core-services-ai-ready-repository",
-    "version": "0.14.1",
+    "version": "0.17.0",
     "sourceRepository": "OpenSesame/core-services-ai-tooling",
-    "sourceCommit": "41300ef002ee4af0dd9862d4f29c74c482dd61ad"
+    "sourceCommit": "16cde749da7590ac9f3d92b88a3c6708fc96343e"
   },
   "surfaceDetection": {
     "npm": {
@@ -13,7 +13,7 @@
     },
     "terraform": {
       "include": [
-        "\\.tf$"
+        "\\.tf(?:\\.json)?$"
       ],
       "exclude": [
         "(^|/)\\.terraform/"
@@ -203,7 +203,7 @@
         "markdown": [
           {
             "[markdown]": {
-              "editor.defaultFormatter": null
+              "editor.defaultFormatter": "davidanson.vscode-markdownlint"
             }
           }
         ],
@@ -323,7 +323,22 @@
           ]
         }
       ]
-    }
+    },
+    "formatterOwnership": [
+      {
+        "id": "markdown-owned-by-markdownlint",
+        "technologies": [
+          "markdown",
+          "js"
+        ],
+        "path": ".prettierignore",
+        "anyOf": [
+          "**/*.md",
+          "*.md"
+        ],
+        "reason": "markdownlint formats Markdown, so Prettier must not check or format it"
+      }
+    ]
   },
   "githubActions": {
     "workflowPattern": "^\\.github/workflows/[^/]+\\.ya?ml$",
@@ -402,12 +417,26 @@
           "id": "terraform",
           "name": "Terraform",
           "checks": [
-            "Terraform / <env> / Validate Plan"
+            "Terraform / <env> / Plan"
           ],
           "uses": [
-            "workflows/tf_validate_plan_env_roots",
-            "workflows/tf_validate_plan_single_root"
+            "workflows/tf_plan_env_roots",
+            "workflows/tf_plan_single_root"
           ],
+          "deprecatedUses": {
+            "workflows/tf_validate_plan_env_roots": {
+              "replacement": "workflows/tf_plan_env_roots",
+              "checks": [
+                "Terraform / <env> / Validate Plan"
+              ]
+            },
+            "workflows/tf_validate_plan_single_root": {
+              "replacement": "workflows/tf_plan_single_root",
+              "checks": [
+                "Terraform / <env> / Validate Plan"
+              ]
+            }
+          },
           "surfaces": [
             "terraform"
           ]
@@ -456,15 +485,87 @@
         "workflows/run_semgrep_scan": "2.0.0",
         "workflows/tf_validate_plan_env_roots": "1.0.0",
         "workflows/tf_validate_plan_single_root": "1.0.0",
+        "workflows/tf_plan_env_roots": "1.0.0",
+        "workflows/tf_plan_single_root": "1.0.0",
         "workflows/run_infra_ci": "1.0.1",
         "workflows/run_repo_checks": "1.0.2",
         "actions/resolve-feature-workspace": "1.0.0",
         "actions/configure-aws-oidc": "1.0.2",
         "actions/check-ci-result": "1.0.0",
         "workflows/trigger_workflow_and_wait": "1.0.0",
-        "workflows/tf_apply": "0.2.1",
+        "workflows/tf_apply": "0.4.0",
         "workflows/deploy_environment": "0.3.1",
-        "workflows/deploy_thru_prod": "0.3.1"
+        "workflows/deploy_thru_prod": "0.3.1",
+        "workflows/detect_deployable_changes": "1.0.0",
+        "actions/resolve-commit": "1.0.0"
+      },
+      "deprecatedComponents": {
+        "workflows/deploy_environment": {
+          "replacement": "workflows/tf_apply"
+        },
+        "workflows/deploy_thru_prod": {
+          "replacement": "workflows/tf_apply"
+        }
+      }
+    },
+    "deployPattern": {
+      "kinds": [
+        "service",
+        "infra",
+        "library"
+      ],
+      "buildKinds": [
+        "service"
+      ],
+      "skipKinds": [
+        "library"
+      ],
+      "workflows": {
+        "build": ".github/workflows/on_call_build.yml",
+        "deployEnvironment": ".github/workflows/on_call_deploy_env.yml",
+        "dispatch": ".github/workflows/on_dispatch_deploy_env.yml",
+        "merge": ".github/workflows/on_merge_deploy_thru_prod.yml",
+        "pullRequest": ".github/workflows/on_pr_deploy_dev.yml"
+      },
+      "environments": [
+        "dev",
+        "stage",
+        "prod"
+      ],
+      "environmentInput": "environment",
+      "directApplyComponents": [
+        "workflows/tf_apply",
+        "workflows/deploy_environment",
+        "workflows/deploy_thru_prod"
+      ],
+      "artifactDownloadActions": [
+        "actions/download-artifact"
+      ],
+      "artifactReuseInputs": [
+        "artifact-run-id"
+      ],
+      "releaseCommand": "\\bgh\\s+release\\s+create\\b",
+      "changeDetection": {
+        "workflows": [
+          "pullRequest",
+          "merge"
+        ],
+        "component": "workflows/detect_deployable_changes",
+        "output": "should-deploy",
+        "ignoreFile": ".github/deploy-ignore"
+      },
+      "commitIdentity": {
+        "workflows": [
+          "merge",
+          "dispatch"
+        ],
+        "component": "actions/resolve-commit",
+        "output": "sha",
+        "input": "commit-identifier"
+      },
+      "resultCheck": {
+        "workflow": "pullRequest",
+        "component": "actions/check-ci-result"
       }
     },
     "runner": {
@@ -489,18 +590,49 @@
           "miseTasks": [
             "lint:gha",
             "scan:gha"
+          ],
+          "fixMiseTasks": [
+            "scan-fix:gha"
+          ],
+          "tools": [
+            {
+              "name": "actionlint",
+              "mise": "^(?:actionlint|aqua:rhysd/actionlint)$"
+            },
+            {
+              "name": "zizmor",
+              "mise": "^(?:zizmor|aqua:zizmorcore/zizmor|pipx:zizmor)$"
+            }
           ]
         },
         {
           "id": "terraform",
           "name": "Terraform",
-          "include": "\\.tf$",
+          "include": "\\.tf(?:\\.json)?$",
           "miseTasks": [
             "init:terraform",
             "validate:terraform",
             "lint:terraform",
             "format:terraform",
             "scan:terraform"
+          ],
+          "fixMiseTasks": [
+            "lint-fix:terraform",
+            "format-fix:terraform"
+          ],
+          "tools": [
+            {
+              "name": "terraform",
+              "mise": "^(?:terraform|aqua:hashicorp/terraform)$"
+            },
+            {
+              "name": "tflint",
+              "mise": "^(?:tflint|aqua:terraform-linters/tflint)$"
+            },
+            {
+              "name": "checkov",
+              "mise": "^(?:checkov|aqua:bridgecrewio/checkov|pipx:checkov)$"
+            }
           ]
         },
         {
@@ -509,16 +641,38 @@
           "include": "\\.md$",
           "npmScripts": [
             "lint:markdown"
+          ],
+          "fixNpmScripts": [
+            "lint-fix:markdown"
+          ],
+          "tools": [
+            {
+              "name": "markdownlint-cli2",
+              "npm": "markdownlint-cli2"
+            }
           ]
         },
         {
           "id": "shell",
           "name": "Shell",
           "include": "\\.(sh|bash|zsh)$",
-          "shebang": "^#!\\s*(/usr/bin/env\\s+)?(/usr)?(/local)?(/bin/)?(sh|bash|zsh)(\\s|$)",
+          "shebang": "^#!\\s*(/usr/bin/env\\s+(?:(?:-[uC]\\s+\\S+|-(?![uC](?:\\s|$))\\S*)\\s+)*)?(/usr)?(/local)?(/bin/)?(sh|bash|zsh)(\\s|$)",
           "miseTasks": [
             "lint:shell",
             "format:shell"
+          ],
+          "fixMiseTasks": [
+            "format-fix:shell"
+          ],
+          "tools": [
+            {
+              "name": "shellcheck",
+              "mise": "^(?:shellcheck|aqua:koalaman/shellcheck)$"
+            },
+            {
+              "name": "shfmt",
+              "mise": "^(?:shfmt|aqua:mvdan/sh)$"
+            }
           ]
         },
         {
@@ -528,13 +682,160 @@
           "npmScripts": [
             "lint:js",
             "format:prettier"
+          ],
+          "fixNpmScripts": [
+            "lint-fix:js",
+            "format-fix:prettier"
+          ],
+          "tools": [
+            {
+              "name": "eslint",
+              "npm": "eslint"
+            },
+            {
+              "name": "prettier",
+              "npm": "prettier"
+            }
           ]
         }
       ],
       "miseTaskCommands": {
-        "scan:gha": "\\bzizmor\\b[^\\n]*--offline",
-        "init:terraform": "-lockfile=readonly"
+        "lint:gha": {
+          "require": [
+            "\\bactionlint\\b"
+          ]
+        },
+        "scan:gha": {
+          "require": [
+            "\\bzizmor\\b[^\\n]*--offline"
+          ],
+          "forbid": [
+            "--fix"
+          ]
+        },
+        "scan-fix:gha": {
+          "require": [
+            "\\bzizmor\\b[^\\n]*--offline",
+            "\\bzizmor\\b[^\\n]*--fix"
+          ]
+        },
+        "init:terraform": {
+          "require": [
+            "-lockfile=readonly"
+          ]
+        },
+        "validate:terraform": {
+          "require": [
+            "\\bterraform\\b[^\\n]*\\svalidate\\b"
+          ]
+        },
+        "lint:terraform": {
+          "require": [
+            "\\btflint\\b"
+          ],
+          "forbid": [
+            "--fix"
+          ]
+        },
+        "lint-fix:terraform": {
+          "require": [
+            "\\btflint\\b[^\\n]*--fix"
+          ]
+        },
+        "format:terraform": {
+          "require": [
+            "\\bterraform\\b[^\\n]*\\sfmt\\b[^\\n]*\\s-check\\b"
+          ],
+          "forbid": [
+            "\\s\\\\?[\"']?--?check=\\\\?[\"']?(?:0|[fF](?:[aA][lL][sS][eE])?)(?![\\w-])"
+          ]
+        },
+        "format-fix:terraform": {
+          "require": [
+            "\\bterraform\\b[^\\n]*\\sfmt\\b"
+          ],
+          "forbid": [
+            "\\s-check\\b",
+            "-write=false"
+          ]
+        },
+        "scan:terraform": {
+          "require": [
+            "\\bcheckov\\b"
+          ]
+        },
+        "lint:shell": {
+          "require": [
+            "\\bshellcheck\\b"
+          ]
+        },
+        "format:shell": {
+          "require": [
+            "\\bshfmt\\b[^\\n]*\\s-d\\b"
+          ],
+          "forbid": [
+            "\\s-w\\b"
+          ]
+        },
+        "format-fix:shell": {
+          "require": [
+            "\\bshfmt\\b[^\\n]*\\s-w\\b"
+          ],
+          "forbid": [
+            "\\s-d\\b"
+          ]
+        }
       },
+      "npmScriptCommands": {
+        "lint:markdown": {
+          "require": [
+            "\\bmarkdownlint-cli2\\b"
+          ],
+          "forbid": [
+            "--fix"
+          ]
+        },
+        "lint-fix:markdown": {
+          "require": [
+            "\\bmarkdownlint-cli2\\b[^\\n]*--fix"
+          ]
+        },
+        "lint:js": {
+          "require": [
+            "\\beslint\\b"
+          ],
+          "forbid": [
+            "--fix"
+          ]
+        },
+        "lint-fix:js": {
+          "require": [
+            "\\beslint\\b[^\\n]*--fix"
+          ]
+        },
+        "format:prettier": {
+          "require": [
+            "\\bprettier\\b[^\\n]*\\s(?:--check|-c)\\b"
+          ],
+          "forbid": [
+            "\\s(?:--write|-w)\\b"
+          ]
+        },
+        "format-fix:prettier": {
+          "require": [
+            "\\bprettier\\b[^\\n]*\\s(?:--write|-w)\\b"
+          ],
+          "forbid": [
+            "\\s(?:--check|-c)\\b"
+          ]
+        }
+      },
+      "exactVersionPattern": "^v?\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$",
+      "fixAggregateScripts": [
+        "lint-fix",
+        "format-fix",
+        "scan-fix"
+      ],
       "miseConfig": "mise.toml",
       "miseLock": "mise.lock",
       "lockPlatforms": [
@@ -689,6 +990,10 @@
           [
             "24.22.0",
             "11.19.1"
+          ],
+          [
+            "24.23.0",
+            "11.21.3"
           ]
         ],
         "26": [
@@ -737,12 +1042,7 @@
   },
   "exceptions": {
     "nonOverridableRequirements": [
-      "ci-workflow",
-      "ci-jobs",
-      "ci-result",
-      "core-gha-pins",
       "workflow-permissions",
-      "runner",
       "npm-ignore-scripts",
       "repo-validation",
       "kit-integrity"
