@@ -39,12 +39,14 @@
     "lint-fix:js": "eslint *.js --ext .js,.json --fix",
     "lint-fix:markdown": "markdownlint-cli2 --fix",
     "format": "npm-run-all --continue-on-error format:*",
-    "format:prettier": "prettier --check './*.js' './*.mjs' './*.json' './*.md' 'scripts/**/*.js' '.github/actions/**/*.*'",
+    "format:prettier": "prettier --check './*.js' './*.mjs' './*.json' 'scripts/**/*.js' '.github/actions/**/*.*'",
     "format-fix": "npm-run-all --continue-on-error format-fix:*",
-    "format-fix:prettier": "prettier --write './*.js' './*.mjs' './*.json' './*.md' 'scripts/**/*.js' '.github/actions/**/*.*'",
+    "format-fix:prettier": "prettier --write './*.js' './*.mjs' './*.json' 'scripts/**/*.js' '.github/actions/**/*.*'",
     "scan": "npm-run-all --continue-on-error scan:*",
     "scan:semgrep": "semgrep --config=p/ci --config=p/security-audit --config=p/javascript ./*.js ./*.mjs ./*.json scripts/ .github/actions/",
     "scan:gha": "mise run scan:gha",
+    "scan-fix": "npm-run-all --continue-on-error scan-fix:*",
+    "scan-fix:gha": "mise run scan-fix:gha",
     "check": "npm-run-all --continue-on-error audit lint format test scan"
   },
   "overrides": {

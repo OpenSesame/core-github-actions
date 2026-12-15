@@ -35,6 +35,7 @@ Core Services standard:
 - kebab-case workflow inputs and the `on_call_` / `on_dispatch_` file prefixes
 - the repository baseline: required files, no committed secrets or Terraform state, the Core
   `.editorconfig`, VS Code extensions and settings, and tool configs (see Repository Baseline)
+- the deploy workflows for the contract's `deployKind` (see Deploy Pattern)
 
 It does not repeat what actionlint and zizmor already report.
 
@@ -46,16 +47,28 @@ human author owns all AI-assisted output and remains responsible for the reposit
 
 - `.core-services/repository-standard.json` is the centrally managed snapshot of current Core
   Services requirements.
-- `.core-services/repository-contract.json` is owned by this repository. It records justified
-  exceptions.
+- `.core-services/repository-contract.json` is owned by this repository. It declares the
+  repository's `deployKind` and records justified exceptions.
 - `.core-services/repository-contract.schema.json` describes the contract document shape. The
   validator also applies standard-dependent checks that JSON Schema alone cannot express.
 
-Start with `templates/repository-contract.minimal.json`. Copy the object in
+Start with `templates/repository-contract.minimal.json` and add `"deployKind"`: `service` for
+APIs and MFEs, `infra` for Terraform-only repositories, or `library` for repositories that deploy
+nothing. Surface detection can't tell these apart, so the validator fails with DEPLOY001 until the
+contract declares one. Copy the object in
 `templates/contract-exception.example.json` into the contract's `exceptions` array only when there
-is a specific requirement, rationale, accountable owner, and optionally paths and a review date. The
-standard lists the requirements no exception can waive, such as the required CI jobs, CI Result,
-core-github-actions pins, permissions, runner, and npm install rules.
+is a specific requirement, rationale, accountable owner, and a `reviewBy` date or `"never"`, and optionally paths.
+A requirement is waivable unless the standard locks it: `kit-integrity`, `repo-validation`,
+`npm-ignore-scripts` and `workflow-permissions` fail with CONTRACT009. This includes the CI jobs,
+CI Result, core-github-actions pins, runner and `deploy-kind`, so a repository can take a validator
+upgrade before adopting each change.
+
+Every exception needs `reviewBy`, written explicitly: an ISO date, or `"never"` for an indefinite
+waiver. With a date it waives through that date and then stops: the original error returns, with a
+CONTRACT010 error that names the exception, its requirement and the date. When several exceptions match a finding, any one that is still in force waives it. A missing `reviewBy` is a
+CONTRACT008 error, so a 0.16 contract must add it when it moves to 0.17. Fix the finding, or review the exception and set a later date. A waived
+finding's message shows the date. Today is the UTC date; tests inject it with
+`runValidation({ today: 'YYYY-MM-DD' })`.
 
 ## File Ownership
 
@@ -70,6 +83,21 @@ The following files are generated or centrally managed and must not be edited di
 - `.core-services/repository-standard.json`
 - `.core-services/templates/*.json`
 - `.core-services/validator-manifest.json`
+
+CodeRabbit reviews the managed files as if the repository wrote them. Skip them with
+`reviews.path_filters` in the repository's `.coderabbit.yaml`, and keep the repository-owned
+contract in review:
+
+```yaml
+reviews:
+  path_filters:
+    - '!.core-services/README.md'
+    - '!.core-services/generated/**'
+    - '!.core-services/repository-contract.schema.json'
+    - '!.core-services/repository-standard.json'
+    - '!.core-services/templates/**'
+    - '!.core-services/validator-manifest.json'
+```
 
 The bundle is committed intentionally as the deployable offline artifact; it is not accidental
 build output. `validator-manifest.json` records its validator and standard versions, every managed
@@ -86,7 +114,8 @@ node .core-services/generated/validate-repo.mjs --json
 
 - Passes confirm a requirement the validator could inspect.
 - Warnings identify something the validator cannot confirm statically, such as a computed
-  `runs-on`, or a warning-level exception.
+  `runs-on`, a warning-level exception, or a required job that still calls a deprecated
+  core-github-actions workflow (GHA037), such as `tf_validate_plan_env_roots`.
 - Policy failures exit `1` and require a repository change or a justified exception where the
   standard permits one.
 - Operational or invocation failures exit `2` and identify malformed input, missing required files,
@@ -138,19 +167,33 @@ without that check. The validator itself stays offline.
 
 `run_repo_checks` detects technologies from tracked files outside `.core-services/`,
 `node_modules/`, `.terraform/`, `dist/`, `build/`, `coverage/` and `vendor/`, then runs mise tasks
-and npm scripts by name. The validator uses the same detection and requires what each check runs:
+and npm scripts by name. The validator uses the same detection and requires what each check runs,
+plus a fix task for each tool that can fix, and each tool declared at an exact version:
 
-- GitHub Actions (`.github/workflows/*.yml` and `.github/actions/**/action.yml`): mise tasks
-  `lint:gha` and `scan:gha`, which must run `zizmor --offline`, and the `ubuntu-26.04` label under
-  `self-hosted-runner.labels` in `.github/actionlint.yaml`
-- Terraform (`*.tf`): mise tasks `init:terraform`, which must use `-lockfile=readonly`,
-  `validate:terraform`, `lint:terraform`, `format:terraform` and `scan:terraform`, and a committed
-  `.terraform.lock.hcl` in each root
-- Shell (`*.sh`, `*.bash`, `*.zsh`, or a first line with an sh, bash or zsh shebang): mise tasks
-  `lint:shell` and `format:shell`
-- Markdown (`*.md`): npm script `lint:markdown`
-- JS (`*.js`, `*.mjs`, `*.cjs`, `*.jsx`, `*.ts`, `*.mts`, `*.cts`, `*.tsx`): npm scripts `lint:js`
-  and `format:prettier`
+| Technology | Check tasks and scripts | Fix tasks and scripts | Tools |
+| --- | --- | --- | --- |
+| GitHub Actions | `lint:gha` (actionlint), `scan:gha` (`zizmor --offline`) | `scan-fix:gha` (`zizmor --offline --fix`) | actionlint, zizmor |
+| Terraform | `init:terraform` (`-lockfile=readonly`), `validate:terraform` (`terraform validate`), `lint:terraform` (tflint), `format:terraform` (`terraform fmt -check`), `scan:terraform` (checkov) | `lint-fix:terraform` (`tflint --fix`), `format-fix:terraform` (`terraform fmt` without `-check`) | terraform, tflint, checkov |
+| Shell | `lint:shell` (shellcheck), `format:shell` (`shfmt -d`) | `format-fix:shell` (`shfmt -w`) | shellcheck, shfmt |
+| Markdown | `lint:markdown` (markdownlint-cli2) | `lint-fix:markdown` (`markdownlint-cli2 --fix`) | markdownlint-cli2 |
+| JS | `lint:js` (eslint), `format:prettier` (`prettier --check`) | `lint-fix:js` (`eslint --fix`), `format-fix:prettier` (`prettier --write`) | eslint, prettier |
+
+GitHub Actions is `.github/workflows/*.yml` and `.github/actions/**/action.yml`; Terraform is
+`*.tf`; Shell is `*.sh`, `*.bash`, `*.zsh`, or a first line with an sh, bash or zsh shebang;
+Markdown is `*.md`; JS is `*.js`, `*.mjs`, `*.cjs`, `*.jsx`, `*.ts`, `*.mts`, `*.cts` and `*.tsx`.
+GitHub Actions and Terraform also need the `ubuntu-26.04` label under `self-hosted-runner.labels`
+in `.github/actionlint.yaml`, and a committed `.terraform.lock.hcl` in each Terraform root.
+
+Shell, Terraform and GitHub Actions entries are mise tasks; Markdown and JS entries are npm
+scripts. The command in parentheses is what the task's `run` or the script must contain (GHA082,
+GHA152): a check task must not fix, such as `--fix` or `shfmt -w`, and a fix task must not only
+check. A task that calls a wrapper script fails; put the tool call in `run`. These checks read the
+command text with patterns; they catch the common mistakes, such as `--fix` or
+`terraform fmt -check=false`, and are not a shell parser. A flag built from a variable or hidden
+in `eval` is not detected, so review those in the pull request. Tools are mise tools
+under `[tools]`, by short name or backend such as `aqua:koalaman/shellcheck`, or `package.json`
+`dependencies` or `devDependencies` for Markdown and JS. Each needs an exact version such as
+`1.7.12`, not `latest`, a prefix or a range (GHA150, GHA151).
 
 Every repository also needs:
 
@@ -169,6 +212,9 @@ Every repository also needs:
   `npm-run-all --continue-on-error` command, where `lint`, `format` and `scan` run every required
   script with their prefix and `check` runs every required script, so `npm run check` runs what
   Repo Checks runs. An aggregate with no required script under its prefix is optional.
+- `lint-fix`, `format-fix` and `scan-fix` scripts that run every fix script with their prefix.
+  `lint`, `format`, `scan` and `check` must not reach a fix script (GHA153), so `npm run check`
+  never changes files.
 
 A Terraform root is a directory with `*.tf` files that is not under a `modules/` directory and is
 not called as a local module (`source = "./…"` or `"../…"` in a `module` block) from another
@@ -209,8 +255,8 @@ which a path-scoped contract exception can waive.
   {
     "editor.formatOnSave": true,
     "editor.rulers": [100],
-    // Markdown
-    "[markdown]": { "editor.defaultFormatter": null },
+    // Markdown: markdownlint formats it, and .prettierignore keeps Prettier off it
+    "[markdown]": { "editor.defaultFormatter": "davidanson.vscode-markdownlint" },
     // Terraform
     "[terraform]": { "editor.defaultFormatter": "hashicorp.terraform" },
     "[terraform-vars]": { "editor.defaultFormatter": "hashicorp.terraform" },
@@ -233,6 +279,10 @@ which a path-scoped contract exception can waive.
   ```
 
   Include only the groups for the technologies the repository has.
+
+  Each file type has one formatter. markdownlint owns Markdown, so a repository with both Markdown
+  and JS must list `**/*.md` or `*.md` in `.prettierignore` (REPO052); otherwise
+  `prettier . --check` also checks Markdown, and format on save can't tell which formatter to use.
 - `tool-configs`: the tools Repo Checks runs have Core configuration instead of their defaults:
   `.tflint.hcl` and `.checkov.yml` for Terraform, a markdownlint-cli2 config such as
   `.markdownlint-cli2.yaml` for Markdown, and an ESLint config such as `eslint.config.mjs` and a
@@ -240,6 +290,49 @@ which a path-scoped contract exception can waive.
   which may name a shared config) for JS. A `.cjs` or `.mjs` config file is itself JavaScript, so
   it also makes Repo Checks and the validator see JS. The actionlint runner label is checked with
   the Repo Checks prerequisites.
+
+## Deploy Pattern
+
+Repositories with `deployKind` `service` or `infra` deploy through the same five workflows, which
+[core-mfe-template](https://github.com/OpenSesame/core-mfe-template) (service) and
+[identity-infrastructure](https://github.com/OpenSesame/identity-infrastructure) (infra) show in
+full. `library` skips these rules, and `infra` skips the ones about a build. Each rule reports
+under its own requirement, which a contract exception can waive for a deliberate deviation.
+
+- `deploy-workflows` (DEPLOY010): `on_call_build.yml` (service), `on_call_deploy_env.yml`,
+  `on_dispatch_deploy_env.yml`, `on_merge_deploy_thru_prod.yml` and `on_pr_deploy_dev.yml`.
+- `deploy-call-graph` (DEPLOY020, DEPLOY021): the merge and pull request workflows call
+  `on_call_build` (service) and `on_call_deploy_env`, and the dispatch calls `on_call_deploy_env`.
+  None of them calls `tf_apply`, `deploy_environment` or `deploy_thru_prod` directly, so every
+  deploy joins the environment queue, and `on_call_deploy_env` never builds. Local calls can use
+  `./` or `$/`.
+- `deploy-build-once` (DEPLOY030 to DEPLOY034): the merge workflow calls `on_call_build` once
+  (service), deploys `dev`, `stage` and `prod` once each with `needs:` running in that order and
+  each needing the build, and creates the release (`gh release create`) in a job that needs prod.
+  A release `if:` with `always()`, `!cancelled()` or `failure()` must also require `success()`.
+- `deploy-artifact-reuse` (service, DEPLOY040, DEPLOY041): `on_call_deploy_env` downloads the
+  build with `actions/download-artifact`, and the dispatch takes an `artifact-run-id` input, so a
+  rollback redeploys a known build.
+- `deploy-change-detection` (DEPLOY050 to DEPLOY052): the pull request and merge workflows call
+  core-github-actions `detect_deployable_changes`, each deploy job compares its `should-deploy`
+  output with `'true'` or `'false'` in its `if:` or a skip input (the output is a string, so a bare
+  reference is always truthy), and `.github/deploy-ignore` exists.
+- `deploy-commit-identity` (DEPLOY060 to DEPLOY062): the merge and dispatch workflows resolve the
+  commit once with core-github-actions `resolve-commit`, and every `commit-identifier:` and the release
+  `--target` use its `sha` output.
+- `deploy-queues` (DEPLOY070, DEPLOY071): `on_call_deploy_env` has a workflow concurrency group
+  containing `inputs.environment` with `cancel-in-progress: false` and `queue: max`, and the merge
+  workflow has its own group with `queue: max`.
+- `deploy-permissions` (DEPLOY080 to DEPLOY082): no `id-token` on build jobs, `contents: read` on
+  each job that calls `on_call_deploy_env`, and `contents: write` only on the release job.
+  `permissions: {}` at the top of each workflow is the general GHA050 rule.
+- `deploy-result-check` (DEPLOY090, DEPLOY091): the pull request workflow ends in a job that runs
+  `check-ci-result`, needs every other job and runs with exactly `if: ${{ !cancelled() }}` or
+  `always()`. Any extra condition, such as `success()` or a job's result, can skip it when a deploy
+  fails.
+
+`tf_apply` must be at least 0.4.0, and pins of the deprecated `deploy_environment` and
+`deploy_thru_prod` warn (GHA047). Artifact integrity and version gates are not checked yet.
 
 ## Install, Update, And Status
 

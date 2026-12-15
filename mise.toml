@@ -11,6 +11,10 @@ run = "actionlint"
 description = "Audit GitHub Actions workflows for security issues"
 run = "zizmor --offline .github"
 
+[tasks."scan-fix:gha"]
+description = "Fix GitHub Actions workflow security issues zizmor can fix"
+run = "zizmor --offline --fix .github"
+
 [tasks.infra-ci]
 description = "Run every infra-ci check"
 depends = ["lint:gha", "scan:gha"]
