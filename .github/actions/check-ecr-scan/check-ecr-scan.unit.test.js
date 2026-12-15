@@ -446,6 +446,15 @@ describe('main', () => {
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining('::warning'));
     });
 
+    it.each([
+      ['high', 1],
+      ['none', undefined],
+    ])('sets the exit code for a HIGH finding with threshold %s', async (threshold, exitCode) => {
+      const run = async () => page('COMPLETE', { findings: [basicFinding('CVE-1', 'HIGH')] });
+      await entrypoint({ ...environment, 'INPUT_FAIL-ON-SEVERITY': threshold }, { run, sleep });
+      expect(process.exitCode).toBe(exitCode);
+    });
+
     it('fails on AWS errors when a threshold is set', async () => {
       await entrypoint(
         { ...environment, 'INPUT_FAIL-ON-SEVERITY': 'high' },
