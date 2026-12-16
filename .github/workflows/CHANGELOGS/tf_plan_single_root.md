@@ -2,6 +2,16 @@
 
 All notable changes to the **tf_plan_single_root** reusable workflow are documented in this file.
 
+## 1.3.0
+
+### Changed
+
+- The plan risk summary now appears in the job summary between the plan details (workspace, AWS
+  environment, root, and Terraform version) and the collapsed full plan, instead of after it.
+- Runs `summarize-tf-plan` 1.1.0, which adds change labels, moved and imported resources, and a
+  split of drift into what the plan uses and background noise. Risk ratings can be higher than
+  before for the same plan, for example for a change to where data is sent.
+
 ## 1.2.0
 
 ### Added
