@@ -135,7 +135,12 @@
       "s3_configuration.bucket_arn",
       "http_endpoint_configuration.url",
       "opensearch_configuration.domain_arn",
-      "splunk_configuration.hec_endpoint"
+      "splunk_configuration.hec_endpoint",
+      "splunk_configuration.s3_configuration.bucket_arn",
+      "http_endpoint_configuration.s3_configuration.bucket_arn",
+      "opensearch_configuration.s3_configuration.bucket_arn",
+      "elasticsearch_configuration.s3_configuration.bucket_arn",
+      "redshift_configuration.s3_configuration.bucket_arn"
     ]
   },
   "classifyValues": false

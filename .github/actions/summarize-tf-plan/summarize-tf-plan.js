@@ -499,26 +499,33 @@ const tallyNoise = (entries, tally) => {
   }
 };
 
-// Maps each resource named in relevant_attributes to the first step of each attribute Terraform
-// found the plan depends on ('' when the whole resource). Null when the plan has no
-// relevant_attributes, as in older Terraform, so nothing is called background by guesswork.
+// Maps each resource named in relevant_attributes to the dotted attribute paths Terraform found
+// the plan depends on ('' when the whole resource), with list positions dropped as in the diff.
+// Null when the plan has no relevant_attributes, as in older Terraform, so nothing is called
+// background by guesswork.
 const relevantIndex = plan => {
   if (!Array.isArray(plan.relevant_attributes)) return null;
   const index = new Map();
   for (const item of plan.relevant_attributes) {
     if (!isObject(item) || typeof item.resource !== 'string') continue;
     const steps = Array.isArray(item.attribute) ? item.attribute : [];
-    const first = steps.find(step => typeof step === 'string') ?? '';
-    index.set(item.resource, (index.get(item.resource) ?? new Set()).add(first));
+    const path = steps.filter(step => typeof step === 'string').join('.');
+    index.set(item.resource, (index.get(item.resource) ?? new Set()).add(path));
   }
   return index;
 };
 
+// Two paths overlap when they are equal or one is inside the other, so a dependency on a parent
+// covers a drifted child and the reverse, while sibling attributes do not overlap.
+const pathsOverlap = (a, b) =>
+  a === '' || b === '' || a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+
 const driftAffectsPlan = (index, { address, paths }) => {
   if (index === null) return true;
-  const firsts = index.get(address);
-  if (!firsts) return false;
-  return paths.length === 0 || firsts.has('') || paths.some(path => firsts.has(path.split('.')[0]));
+  const relevant = index.get(address);
+  if (!relevant) return false;
+  if (paths.length === 0) return true;
+  return paths.some(path => [...relevant].some(used => pathsOverlap(path, used)));
 };
 
 // A resource deleted outside Terraform raises the risk to medium when losing it matters (a

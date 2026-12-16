@@ -791,6 +791,34 @@ describe('drift', () => {
     expect(summarizePlan(plan, rules).drift[0].affectsPlan).toBe(true);
   });
 
+  it('compares nested relevant attributes by path overlap', () => {
+    const drifting = path =>
+      resource('aws_lambda_function.a', ['update'], {
+        before: { environment: [{ variables: { [path]: 'a' } }] },
+        after: { environment: [{ variables: { [path]: 'b' } }] },
+      });
+    const affects = (attribute, drift) =>
+      summarizePlan(
+        {
+          ...PLAN_ENVELOPE,
+          resource_changes: [],
+          relevant_attributes: [{ resource: 'aws_lambda_function.a', attribute }],
+          resource_drift: [drift],
+        },
+        rules
+      ).drift[0].affectsPlan;
+    const used = ['environment', 0, 'variables', 'USED'];
+    expect(affects(used, drifting('OTHER'))).toBe(false);
+    expect(affects(used, drifting('USED'))).toBe(true);
+    expect(affects(['environment', 0], drifting('OTHER'))).toBe(true);
+    expect(affects([], drifting('OTHER'))).toBe(true);
+    const parentDrift = resource('aws_lambda_function.a', ['update'], {
+      before: { environment: [{ variables: { USED: 'a' } }] },
+      after: { environment: [] },
+    });
+    expect(affects(used, parentDrift)).toBe(true);
+  });
+
   it('shows a deletion on its own and raises the risk for stateful and access control types', () => {
     const attachment = drifted.drift.find(({ action }) => action === 'delete');
     expect(attachment.tier).toBe('medium');
@@ -877,6 +905,22 @@ describe('rule gaps and destinations', () => {
     expect(result.findings[0].tier).toBe('medium');
     expect(result.findings[0].reasons).toContain('Changes where data is sent');
   });
+
+  it.each(['splunk', 'http_endpoint', 'opensearch'])(
+    'raises a change to only the nested %s S3 bucket to medium',
+    destination => {
+      const nest = value => ({ [`${destination}_configuration`]: [{ s3_configuration: [value] }] });
+      const update = (before, after) =>
+        summarize([
+          resource('aws_kinesis_firehose_delivery_stream.a', ['update'], {
+            before: nest(before),
+            after: nest(after),
+          }),
+        ]).findings[0].tier;
+      expect(update({ bucket_arn: 'a' }, { bucket_arn: 'b' })).toBe('medium');
+      expect(update({ buffering_size: 1 }, { buffering_size: 2 })).toBe('low');
+    }
+  );
 
   it('keeps an update to another attribute of a destination type low', () => {
     const result = summarize([
