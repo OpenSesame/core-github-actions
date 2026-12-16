@@ -922,6 +922,30 @@ describe('rule gaps and destinations', () => {
     }
   );
 
+  it.each([
+    ['elasticsearch_configuration', 'domain_arn'],
+    ['redshift_configuration', 'cluster_jdbcurl'],
+    ['extended_s3_configuration', 's3_backup_configuration.bucket_arn'],
+    ['redshift_configuration', 's3_backup_configuration.bucket_arn'],
+  ])('raises a change to only %s.%s to medium', (block, attribute) => {
+    const nest = value => {
+      const [head, ...rest] = attribute.split('.');
+      const inner = rest.length > 0 ? { [head]: [{ [rest[0]]: value }] } : { [head]: value };
+      return { [block]: [inner] };
+    };
+    const tier = (before, after) =>
+      summarize([
+        resource('aws_kinesis_firehose_delivery_stream.a', ['update'], {
+          before: before,
+          after: after,
+        }),
+      ]).findings[0].tier;
+    expect(tier(nest('a'), nest('b'))).toBe('medium');
+    expect(tier({ [block]: [{ buffering_size: 1 }] }, { [block]: [{ buffering_size: 2 }] })).toBe(
+      'low'
+    );
+  });
+
   it('keeps an update to another attribute of a destination type low', () => {
     const result = summarize([
       resource('aws_cloudwatch_event_target.a', ['update'], {

@@ -140,7 +140,11 @@
       "http_endpoint_configuration.s3_configuration.bucket_arn",
       "opensearch_configuration.s3_configuration.bucket_arn",
       "elasticsearch_configuration.s3_configuration.bucket_arn",
-      "redshift_configuration.s3_configuration.bucket_arn"
+      "redshift_configuration.s3_configuration.bucket_arn",
+      "elasticsearch_configuration.domain_arn",
+      "redshift_configuration.cluster_jdbcurl",
+      "extended_s3_configuration.s3_backup_configuration.bucket_arn",
+      "redshift_configuration.s3_backup_configuration.bucket_arn"
     ]
   },
   "classifyValues": false
