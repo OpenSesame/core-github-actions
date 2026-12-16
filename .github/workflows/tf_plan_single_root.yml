@@ -229,17 +229,35 @@ jobs:
           WITH_LOCK: ${{ inputs.with-lock }}
         run: terraform plan -lock="$WITH_LOCK" -out=tfplan
 
+      - name: Render plan JSON
+        id: render-plan-json
+        if: ${{ inputs.summarize-risk }}
+        continue-on-error: true # the risk summary is advisory
+        env:
+          PLAN_JSON: ${{ runner.temp }}/tfplan.json
+        run: terraform show -json tfplan > "$PLAN_JSON" # holds secret values, never uploaded
+
+      - name: Summarize plan risk
+        id: summarize-risk
+        if: ${{ inputs.summarize-risk && steps.render-plan-json.outcome == 'success' }}
+        continue-on-error: true # the risk summary is advisory
+        uses: OpenSesame/core-github-actions/.github/actions/summarize-tf-plan@cc2394bbf4d03d62f0f06b1e241784bea4de64c9 # actions/summarize-tf-plan/1.1.0
+        with:
+          plan-json: ${{ runner.temp }}/tfplan.json
+          title: ${{ inputs.environment }}
+          output-directory: ${{ runner.temp }}/tfplan-risk
+          write-step-summary: 'false' # the next step places it in the job summary
+
       - name: Write plan summary
         id: write-plans
         env:
           TF_ENVIRONMENT: ${{ inputs.environment }}
           TF_ROOT: ${{ inputs.terraform-root }}
           TF_VERSION: ${{ inputs.terraform-version }}
+          RISK_MARKDOWN: ${{ steps.summarize-risk.outputs.markdown-path }}
         run: |
           if [ -f tfplan ]; then
             WORKSPACE_NAME=$(basename "$(pwd)")
-
-            terraform show tfplan -no-color > tfplan.txt
 
             {
               echo "## 🚀 Terraform Plan Summary"
@@ -249,16 +267,10 @@ jobs:
               echo "**Terraform Root:** \`$TF_ROOT\`"
               echo "**Terraform Version:** \`$TF_VERSION\`"
               echo ""
-              echo "<details>"
-              echo "<summary><strong>📋 Click to view detailed Terraform plan</strong></summary>"
-              echo ""
-              echo "~~~ terraform"
-              cat tfplan.txt
-              echo "~~~"
-              echo ""
-              echo "</details>"
-              echo ""
-              echo "---"
+              if [ -n "$RISK_MARKDOWN" ] && [ -f "$RISK_MARKDOWN" ]; then
+                cat "$RISK_MARKDOWN"
+                echo ""
+              fi
             } >> "$GITHUB_STEP_SUMMARY"
           else
             {
@@ -272,23 +284,26 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Render plan JSON
-        id: render-plan-json
-        if: ${{ inputs.summarize-risk }}
-        continue-on-error: true # the risk summary is advisory
-        env:
-          PLAN_JSON: ${{ runner.temp }}/tfplan.json
-        run: terraform show -json tfplan > "$PLAN_JSON" # holds secret values, never uploaded
-
-      - name: Summarize plan risk
-        id: summarize-risk
-        if: ${{ inputs.summarize-risk && steps.render-plan-json.outcome == 'success' }}
-        continue-on-error: true # the risk summary is advisory
-        uses: OpenSesame/core-github-actions/.github/actions/summarize-tf-plan@62877b74fd8e12c6d9965c423e3586b6d2cd4a7b # actions/summarize-tf-plan/1.0.0
-        with:
-          plan-json: ${{ runner.temp }}/tfplan.json
-          title: ${{ inputs.environment }}
-          output-directory: ${{ runner.temp }}/tfplan-risk
+      # The full plan is written in its own step because GitHub drops a step's whole summary when it
+      # is over 1 MiB. A very large plan then can't hide the details and risk summary above it.
+      - name: Write full plan summary
+        id: write-full-plan
+        run: |
+          if [ -f tfplan ]; then
+            terraform show tfplan -no-color > tfplan.txt
+            {
+              echo "<details>"
+              echo "<summary><strong>📋 Click to view detailed Terraform plan</strong></summary>"
+              echo ""
+              echo "~~~ terraform"
+              cat tfplan.txt
+              echo "~~~"
+              echo ""
+              echo "</details>"
+              echo ""
+              echo "---"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Delete plan JSON
         if: ${{ always() && inputs.summarize-risk }}

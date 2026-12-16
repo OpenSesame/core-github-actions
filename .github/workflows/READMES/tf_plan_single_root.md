@@ -85,8 +85,9 @@ Outputs: `plan-artifact-name` (empty unless `write-artifact` is `true`) and `pla
 ## Plan risk
 
 By default the workflow runs [`summarize-tf-plan`](../../actions/summarize-tf-plan/README.md)
-on the plan. It adds a summary to the job summary of which changes are meaningful and which are only
-tags or known noise, and rates the plan `none`, `low`, `medium` or `high`. A destroy that isn't part
+on the plan. It adds a summary of which changes are meaningful and which are only tags or known
+noise to the job summary, after the workspace and Terraform details and before the collapsed full
+plan, and rates the plan `none`, `low`, `medium` or `high`. A destroy that isn't part
 of a replace, or a replace of a stateful resource, is `high`.
 
 - `plan-risk` is that rating. It is `unknown` when the plan couldn't be assessed, and empty when
