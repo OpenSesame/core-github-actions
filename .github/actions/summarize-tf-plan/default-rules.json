@@ -55,6 +55,12 @@
     "aws_kms_key_policy",
     "aws_kms_grant",
     "aws_lambda_permission",
+    "aws_lambda_layer_version_permission",
+    "aws_cloudwatch_event_permission",
+    "aws_cloudwatch_event_bus_policy",
+    "aws_cloudwatch_log_resource_policy",
+    "aws_ecr_repository_policy",
+    "aws_api_gateway_rest_api_policy",
     "aws_sqs_queue_policy",
     "aws_sns_topic_policy",
     "aws_secretsmanager_secret_policy",
@@ -96,6 +102,41 @@
     "block_public_*",
     "enforce_admins",
     "required_pull_request_reviews",
-    "visibility"
-  ]
+    "visibility",
+    "principal",
+    "principals",
+    "source_account",
+    "source_arn",
+    "condition"
+  ],
+  "codeDeployAttributes": [
+    "source_code_hash",
+    "image_uri",
+    "s3_object_version",
+    "filename",
+    "s3_key"
+  ],
+  "driftNoiseAttributes": [
+    "region",
+    "deletion_protection_enabled",
+    "response_streaming_invoke_arn",
+    "source_kms_key_arn",
+    "apply_on_transformed_logs",
+    "emit_system_fields"
+  ],
+  "destinationAttributesByType": {
+    "aws_cloudwatch_event_target": ["arn"],
+    "aws_sns_topic_subscription": ["endpoint"],
+    "aws_lambda_event_source_mapping": ["function_name"],
+    "aws_cloudwatch_log_subscription_filter": ["destination_arn"],
+    "aws_flow_log": ["log_destination"],
+    "aws_kinesis_firehose_delivery_stream": [
+      "extended_s3_configuration.bucket_arn",
+      "s3_configuration.bucket_arn",
+      "http_endpoint_configuration.url",
+      "opensearch_configuration.domain_arn",
+      "splunk_configuration.hec_endpoint"
+    ]
+  },
+  "classifyValues": false
 }

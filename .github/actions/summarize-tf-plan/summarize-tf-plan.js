@@ -10,6 +10,10 @@
 // outputs. It only ever reads addresses, types, and attribute names from the plan, never attribute
 // values. Addresses and paths can still hold for_each or map keys. It is advisory: a failure is
 // reported as risk "unknown" with a warning, and never fails the step.
+//
+// Beyond the tiers, a finding can carry labels (what kind of change it is, such as deploys-code),
+// the plan lists resources that were moved or imported, and drift (changes made outside
+// Terraform) is split into what this plan uses, what is background, and what was deleted.
 
 const { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -27,7 +31,16 @@ const RULE_LISTS = [
   'accessControlTypes',
   'lowRiskTypes',
   'sensitiveAttributes',
+  'codeDeployAttributes',
+  'driftNoiseAttributes',
 ];
+const TYPE_RULE_LISTS = ['noiseAttributesByType', 'destinationAttributesByType'];
+// Below this many findings the markdown lists every tier in the table instead of collapsing the
+// low ones.
+const FULL_TABLE_BELOW = 10;
+const ATTRIBUTES_SHOWN = 5;
+const ACCOUNT_IN_ARN = /^arn:[^:]*:[^:]*:[^:]*:(\d{12}):/;
+const ACCOUNT_ID = /^\d{12}$/;
 const KNOWN_ACTIONS = new Set(['create', 'update', 'delete', 'no-op', 'read', 'forget']);
 const COUNT_KEYS = { create: 'create', update: 'update', delete: 'destroy', replace: 'replace' };
 
@@ -85,15 +98,15 @@ const asStringList = (value, name) => {
 
 const union = (...lists) => [...new Set(lists.flat())];
 
-const mergeTypeRules = (base = {}, extra = {}) => {
+const mergeTypeRules = (base = {}, extra = {}, name = 'noiseAttributesByType') => {
   if (!isObject(base) || !isObject(extra)) {
-    throw new Error('Rules "noiseAttributesByType" must be an object of string lists');
+    throw new Error(`Rules "${name}" must be an object of string lists`);
   }
   const merged = {};
   for (const key of union(Object.keys(base), Object.keys(extra))) {
     merged[key] = union(
-      asStringList(base[key], `noiseAttributesByType.${key}`),
-      asStringList(extra[key], `noiseAttributesByType.${key}`)
+      asStringList(base[key], `${name}.${key}`),
+      asStringList(extra[key], `${name}.${key}`)
     );
   }
   return merged;
@@ -107,10 +120,14 @@ const mergeRules = (base, extra = {}) => {
   for (const name of RULE_LISTS) {
     merged[name] = union(asStringList(base[name], name), asStringList(extra[name], name));
   }
-  merged.noiseAttributesByType = mergeTypeRules(
-    base.noiseAttributesByType,
-    extra.noiseAttributesByType
-  );
+  for (const name of TYPE_RULE_LISTS) {
+    merged[name] = mergeTypeRules(base[name], extra[name], name);
+  }
+  if (extra.classifyValues !== undefined && typeof extra.classifyValues !== 'boolean') {
+    throw new Error('Rules "classifyValues" must be true or false');
+  }
+  // Opt-in only: a rules file can turn it on, never off.
+  merged.classifyValues = base.classifyValues === true || extra.classifyValues === true;
   const maxListed = extra.maxListed ?? base.maxListed;
   if (!Number.isInteger(maxListed) || maxListed < 1) {
     throw new Error('Rules "maxListed" must be a positive integer');
@@ -135,10 +152,14 @@ const loadRules = (customPath = '') =>
 
 const compileRules = rules => {
   const globalNoise = pathMatcher(rules.noiseAttributes);
-  const noiseByType = Object.entries(rules.noiseAttributesByType).map(([type, attributes]) => ({
-    matchesType: matcher([type]),
-    matchesPath: pathMatcher(attributes),
-  }));
+  const byType = lists =>
+    Object.entries(lists).map(([type, attributes]) => ({
+      matchesType: matcher([type]),
+      matchesPath: pathMatcher(attributes),
+    }));
+  const noiseByType = byType(rules.noiseAttributesByType);
+  const destinationByType = byType(rules.destinationAttributesByType);
+  const driftNoise = pathMatcher(rules.driftNoiseAttributes);
   const isStateful = matcher(rules.statefulTypes);
   const isAccessControl = matcher(rules.accessControlTypes);
   const isListedLowRisk = matcher(rules.lowRiskTypes);
@@ -153,6 +174,11 @@ const compileRules = rules => {
     isNoise: (type, path) =>
       globalNoise(path) ||
       noiseByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
+    isDriftNoise: path => driftNoise(path),
+    isCodeDeploy: pathMatcher(rules.codeDeployAttributes, { anyDepth: true }),
+    isDestination: (type, path) =>
+      destinationByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
+    classifyValues: rules.classifyValues,
     maxListed: rules.maxListed,
   };
 };
@@ -241,12 +267,13 @@ const diffAttributes = change => {
   return [...byPath].map(([path, computed]) => ({ path, computed }));
 };
 
-const classifyPaths = (changes, type, rules) => {
+const classifyPaths = (changes, type, rules, { drift = false } = {}) => {
   const groups = { tags: [], noise: [], meaningful: [] };
   for (const change of changes) {
     if (rules.isTag(change.path)) groups.tags.push(change.path);
-    else if (rules.isNoise(type, change.path)) groups.noise.push(change.path);
-    else groups.meaningful.push(change);
+    else if (rules.isNoise(type, change.path) || (drift && rules.isDriftNoise(change.path))) {
+      groups.noise.push(change.path);
+    } else groups.meaningful.push(change);
   }
   return groups;
 };
@@ -282,14 +309,19 @@ const assessReplace = (type, rules, actionReason) => {
 };
 
 const assessUpdate = (type, meaningful, rules) => {
+  const reasons = [];
   const sensitive = meaningful.filter(({ path }) => rules.isSensitiveAttribute(path));
   if (sensitive.length > 0) {
     const names = sensitive.map(({ path }) => path).join(', ');
-    return { tier: 'medium', reasons: [`Changes a security-relevant attribute: ${names}`] };
+    reasons.push(`Changes a security-relevant attribute: ${names}`);
   }
-  if (rules.isAccessControl(type)) {
-    return { tier: 'medium', reasons: ['Changes an access control resource'] };
+  if (meaningful.some(({ path }) => rules.isDestination(type, path))) {
+    reasons.push('Changes where data is sent');
   }
+  if (reasons.length === 0 && rules.isAccessControl(type)) {
+    reasons.push('Changes an access control resource');
+  }
+  if (reasons.length > 0) return { tier: 'medium', reasons };
   return { tier: 'low', reasons: ['Changes the resource in place'] };
 };
 
@@ -310,6 +342,46 @@ const assess = (kind, type, meaningful, rules, actionReason) => {
   }
 };
 
+// Collects the strings at a dotted path, looking through lists, since the diff folds list
+// positions into the list's own path.
+const collectStrings = (value, steps, found) => {
+  if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, steps, found);
+  } else if (steps.length === 0) {
+    if (typeof value === 'string') found.push(value);
+  } else if (isObject(value)) {
+    collectStrings(value[steps[0]], steps.slice(1), found);
+  }
+};
+
+// Only the 12-digit account of an ARN, or a bare 12-digit account, is kept. The ids are compared
+// and dropped, so the report can say that an account changed and never which one.
+const accountsAt = (object, path) => {
+  const strings = [];
+  collectStrings(object, path.split('.'), strings);
+  const accounts = strings.map(
+    text => ACCOUNT_IN_ARN.exec(text)?.[1] ?? (ACCOUNT_ID.test(text) ? text : null)
+  );
+  return new Set(accounts.filter(Boolean));
+};
+
+const changesAccount = (change, path) => {
+  const before = accountsAt(change.before, path);
+  const after = accountsAt(change.after, path);
+  return before.size > 0 && [...after].some(account => !before.has(account));
+};
+
+const changeLabels = (change, type, meaningful, rules) => {
+  const labels = [];
+  if (meaningful.some(({ path }) => rules.isCodeDeploy(path))) labels.push('deploys-code');
+  const watched = ({ path, computed }) =>
+    !computed && (rules.isSensitiveAttribute(path) || rules.isDestination(type, path));
+  if (rules.classifyValues && meaningful.some(c => watched(c) && changesAccount(change, c.path))) {
+    labels.push('changes-aws-account');
+  }
+  return labels;
+};
+
 const displayAttribute = ({ path, computed }) => (computed ? `${path} (known after apply)` : path);
 
 const replacePathNames = change =>
@@ -317,8 +389,9 @@ const replacePathNames = change =>
     steps.filter(step => typeof step === 'string').join('.')
   );
 
-// Returns null for changes that do nothing, such as no-ops and data source reads.
-const classifyResource = (resourceChange, rules) => {
+// Returns null for changes that do nothing, such as no-ops and data source reads. Moves and
+// imports of such resources are found separately by moveOrImport.
+const classifyResource = (resourceChange, rules, { drift = false } = {}) => {
   const { address, type } = resourceChange;
   const change = resourceChange.change ?? {};
   const kind = actionKind(change.actions);
@@ -326,7 +399,7 @@ const classifyResource = (resourceChange, rules) => {
 
   const diffed = kind === 'update' || kind === 'replace';
   const groups = diffed
-    ? classifyPaths(diffAttributes(change), type, rules)
+    ? classifyPaths(diffAttributes(change), type, rules, { drift })
     : { tags: [], noise: [], meaningful: [] };
 
   if (kind === 'update' && groups.meaningful.length === 0) {
@@ -349,6 +422,8 @@ const classifyResource = (resourceChange, rules) => {
     tier,
     reasons,
     attributes: groups.meaningful.map(displayAttribute),
+    paths: groups.meaningful.map(({ path }) => path),
+    labels: diffed ? changeLabels(change, type, groups.meaningful, rules) : [],
     replacePaths: replacePathNames(change),
     actionReason,
     noise: groups.noise,
@@ -364,6 +439,12 @@ const emptyCounts = () => ({
   other: 0,
   tagsOnly: 0,
   noiseOnly: 0,
+  moved: 0,
+  imported: 0,
+  driftDeleted: 0,
+  driftRelevant: 0,
+  driftBackground: 0,
+  driftNoise: 0,
 });
 
 const toFinding = ({
@@ -375,6 +456,7 @@ const toFinding = ({
   attributes,
   replacePaths,
   actionReason,
+  labels,
 }) => ({
   address,
   type,
@@ -384,7 +466,23 @@ const toFinding = ({
   attributes,
   replacePaths,
   actionReason,
+  labels,
 });
+
+// A resource that moved has a previous_address, and one that is being imported has
+// change.importing, whatever its action is, including no-op. The import id is a value and is
+// never read.
+const moveOrImport = resourceChange => {
+  if (resourceChange.mode === 'data') return {};
+  const { address, type, previous_address: previous } = resourceChange;
+  return {
+    move:
+      typeof previous === 'string' && previous !== address
+        ? { address, type, previousAddress: previous }
+        : null,
+    imported: isObject(resourceChange.change?.importing) ? { address, type } : null,
+  };
+};
 
 const highestTier = findings =>
   findings.reduce(
@@ -401,11 +499,73 @@ const tallyNoise = (entries, tally) => {
   }
 };
 
-const summarizeDrift = (plan, rules) =>
-  (plan.resource_drift ?? [])
-    .map(item => classifyResource(item, rules))
-    .filter(entry => entry?.category === 'finding')
-    .map(({ address, type, action, attributes }) => ({ address, type, action, attributes }));
+// Maps each resource named in relevant_attributes to the first step of each attribute Terraform
+// found the plan depends on ('' when the whole resource). Null when the plan has no
+// relevant_attributes, as in older Terraform, so nothing is called background by guesswork.
+const relevantIndex = plan => {
+  if (!Array.isArray(plan.relevant_attributes)) return null;
+  const index = new Map();
+  for (const item of plan.relevant_attributes) {
+    if (!isObject(item) || typeof item.resource !== 'string') continue;
+    const steps = Array.isArray(item.attribute) ? item.attribute : [];
+    const first = steps.find(step => typeof step === 'string') ?? '';
+    index.set(item.resource, (index.get(item.resource) ?? new Set()).add(first));
+  }
+  return index;
+};
+
+const driftAffectsPlan = (index, { address, paths }) => {
+  if (index === null) return true;
+  const firsts = index.get(address);
+  if (!firsts) return false;
+  return paths.length === 0 || firsts.has('') || paths.some(path => firsts.has(path.split('.')[0]));
+};
+
+// A resource deleted outside Terraform raises the risk to medium when losing it matters (a
+// stateful or access control resource) and to low otherwise. Other drift never raises it.
+const driftTier = ({ action, type }, rules) => {
+  if (action !== 'delete') return 'none';
+  return rules.isStateful(type) || rules.isAccessControl(type) ? 'medium' : 'low';
+};
+
+const summarizeDrift = (plan, rules) => {
+  const index = relevantIndex(plan);
+  const drift = [];
+  let ignored = 0;
+  for (const item of plan.resource_drift ?? []) {
+    const entry = classifyResource(item, rules, { drift: true });
+    if (entry === null) continue;
+    if (entry.category !== 'finding') {
+      ignored += 1;
+      continue;
+    }
+    drift.push({
+      address: entry.address,
+      type: entry.type,
+      action: entry.action,
+      attributes: entry.attributes,
+      affectsPlan: driftAffectsPlan(index, entry),
+      tier: driftTier(entry, rules),
+      paths: entry.paths,
+    });
+  }
+  return { drift, ignored };
+};
+
+// Marks an update that changes an attribute which also drifted: the plan is putting back what
+// changed outside Terraform, whether a manual edit or a provider that keeps seeing a difference.
+const markRevertsDrift = (entries, drift) => {
+  const drifted = new Map();
+  for (const { address, paths } of drift) {
+    drifted.set(address, new Set([...(drifted.get(address) ?? []), ...paths]));
+  }
+  for (const entry of entries) {
+    const paths = drifted.get(entry.address);
+    if (entry.category === 'finding' && paths && entry.paths.some(path => paths.has(path))) {
+      entry.labels.push('reverts-drift');
+    }
+  }
+};
 
 // Refuses input that cannot support an assessment, so it is reported as unknown and never as a
 // clean plan: a state snapshot, an unsupported format, an errored or incomplete plan, or a plan
@@ -434,6 +594,9 @@ const summarizePlan = (plan, rules, { title = '' } = {}) => {
     .map(resourceChange => classifyResource(resourceChange, rules))
     .filter(Boolean);
 
+  const { drift, ignored } = summarizeDrift(plan, rules);
+  markRevertsDrift(entries, drift);
+
   const findings = [];
   const tagsOnly = [];
   const noiseOnly = [];
@@ -451,6 +614,24 @@ const summarizePlan = (plan, rules, { title = '' } = {}) => {
     }
   }
 
+  const moves = [];
+  const imports = [];
+  for (const resourceChange of plan.resource_changes ?? []) {
+    const { move, imported } = moveOrImport(resourceChange);
+    if (move) moves.push(move);
+    if (imported) imports.push(imported);
+  }
+  counts.moved = moves.length;
+  counts.imported = imports.length;
+  counts.driftDeleted = drift.filter(({ action }) => action === 'delete').length;
+  counts.driftRelevant = drift.filter(
+    ({ action, affectsPlan }) => action !== 'delete' && affectsPlan
+  ).length;
+  counts.driftBackground = drift.filter(
+    ({ action, affectsPlan }) => action !== 'delete' && !affectsPlan
+  ).length;
+  counts.driftNoise = ignored;
+
   const noiseTally = new Map();
   tallyNoise(entries, noiseTally);
   const noiseAttributes = [...noiseTally]
@@ -460,13 +641,15 @@ const summarizePlan = (plan, rules, { title = '' } = {}) => {
   return {
     schema: SCHEMA_VERSION,
     title,
-    risk: highestTier(findings),
+    risk: highestTier([...findings, ...drift]),
     counts,
     findings,
+    moves,
+    imports,
     tagsOnly,
     noiseOnly,
     noiseAttributes,
-    drift: summarizeDrift(plan, rules),
+    drift: drift.map(({ paths, ...entry }) => entry),
   };
 };
 
@@ -477,6 +660,8 @@ const failureResult = (message, title = '') => ({
   error: singleLine(message),
   counts: emptyCounts(),
   findings: [],
+  moves: [],
+  imports: [],
   tagsOnly: [],
   noiseOnly: [],
   noiseAttributes: [],
@@ -490,6 +675,7 @@ const tableCell = text => markdownText(text).replaceAll('|', String.raw`\|`);
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 const verdict = ({ counts }) => {
+  const backgroundDrift = counts.driftBackground + counts.driftNoise;
   const parts = [
     counts.destroy > 0 && `${plural(counts.destroy, 'destroy')}`,
     counts.replace > 0 && `${plural(counts.replace, 'replace')}`,
@@ -497,8 +683,14 @@ const verdict = ({ counts }) => {
     counts.create > 0 && `${plural(counts.create, 'create')}`,
     counts.forget > 0 && `${counts.forget} removed from state`,
     counts.other > 0 && `${plural(counts.other, 'unrecognized change')}`,
+    counts.moved > 0 && `${counts.moved} moved`,
+    counts.imported > 0 && `${counts.imported} imported`,
     counts.tagsOnly > 0 && `${counts.tagsOnly} tags only`,
     counts.noiseOnly > 0 && `${counts.noiseOnly} noise only`,
+    counts.driftDeleted > 0 && `${counts.driftDeleted} deleted outside Terraform`,
+    counts.driftRelevant > 0 &&
+      `${plural(counts.driftRelevant, 'drifted resource')} used by this plan`,
+    backgroundDrift > 0 && `${backgroundDrift} background drift ignored`,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : 'No changes.';
 };
@@ -509,8 +701,8 @@ const listLines = (items, limit, render) => {
   return lines;
 };
 
-const detailsBlock = (summary, lines) => [
-  '<details>',
+const detailsBlock = (summary, lines, { open = false } = {}) => [
+  open ? '<details open>' : '<details>',
   `<summary>${summary}</summary>`,
   '',
   ...lines,
@@ -522,9 +714,24 @@ const detailsBlock = (summary, lines) => [
 const findingWhy = finding => {
   const parts = [...finding.reasons];
   if (finding.replacePaths.length > 0) parts.push(`forced by ${finding.replacePaths.join(', ')}`);
-  if (finding.attributes.length > 0)
-    parts.push(`changes ${finding.attributes.slice(0, 5).join(', ')}`);
+  if (finding.attributes.length > 0) {
+    parts.push(`changes ${finding.attributes.slice(0, ATTRIBUTES_SHOWN).join(', ')}`);
+  }
+  if (finding.labels?.length > 0) parts.push(`labels: ${finding.labels.join(', ')}`);
   return parts.join('; ');
+};
+
+const attributeList = attributes => {
+  if (attributes.length === 0) return '';
+  const extra = attributes.length - ATTRIBUTES_SHOWN;
+  const shown = attributes.slice(0, ATTRIBUTES_SHOWN).join(', ');
+  const more = extra > 0 ? `, +${extra} more` : '';
+  return ` (${markdownText(shown)}${more})`;
+};
+
+const lowerLine = ({ address, action, attributes, labels = [] }) => {
+  const labelText = labels.length > 0 ? ` · ${labels.join(', ')}` : '';
+  return `- ${code(address)}: ${action}${attributeList(attributes)}${labelText}`;
 };
 
 const findingsTable = (findings, limit) => {
@@ -538,6 +745,77 @@ const findingsTable = (findings, limit) => {
   return ['| Risk | Resource | Action | Why |', '| --- | --- | --- | --- |', ...rows, ''];
 };
 
+const renderMovesAndImports = (result, maxListed) => [
+  ...(result.moves?.length > 0
+    ? detailsBlock(
+        plural(result.moves.length, 'resource') + ' moved',
+        listLines(
+          result.moves,
+          maxListed,
+          ({ address, previousAddress }) => `- ${code(address)} (was ${code(previousAddress)})`
+        )
+      )
+    : []),
+  ...(result.imports?.length > 0
+    ? detailsBlock(
+        plural(result.imports.length, 'resource') + ' imported',
+        listLines(result.imports, maxListed, ({ address }) => `- ${code(address)}`)
+      )
+    : []),
+];
+
+const driftLine = ({ address, action, attributes }) =>
+  `- ${code(address)}: ${action}${attributeList(attributes)}`;
+
+// Drift is what changed outside Terraform. A deletion is shown on its own and open, since the
+// resource is gone from the provider. The rest is split by relevant_attributes into what this
+// plan uses and background that it does not.
+const renderDrift = (result, maxListed) => {
+  const drift = result.drift ?? [];
+  const deleted = drift.filter(({ action }) => action === 'delete');
+  const others = drift.filter(({ action }) => action !== 'delete');
+  const relevant = others.filter(({ affectsPlan }) => affectsPlan);
+  const background = others.filter(({ affectsPlan }) => !affectsPlan);
+  const lines = [];
+  if (deleted.length > 0) {
+    lines.push(
+      `### ⚠️ ${deleted.length} deleted outside Terraform`,
+      '',
+      ...listLines(
+        deleted,
+        maxListed,
+        ({ address, tier }) =>
+          `- ${tier === 'medium' ? RISK_ICONS.medium : RISK_ICONS.low} ${code(address)}${tier === 'medium' ? ' (stateful or access control)' : ''}`
+      ),
+      '',
+      'These no longer exist in the provider, so the plan may recreate them.',
+      ''
+    );
+  }
+  if (relevant.length > 0) {
+    lines.push(
+      ...detailsBlock(
+        `${plural(relevant.length, 'resource')} changed outside Terraform that this plan uses`,
+        listLines(relevant, maxListed, driftLine),
+        { open: true }
+      )
+    );
+  }
+  if (background.length > 0 || result.counts.driftNoise > 0) {
+    const ignored = result.counts.driftNoise;
+    const body = listLines(background, maxListed, driftLine);
+    if (ignored > 0)
+      body.push(`- ${plural(ignored, 'resource')} with only tag or noise attributes`);
+    lines.push(
+      ...detailsBlock(
+        `${background.length + ignored} other changes outside Terraform that this plan does not use`,
+        body
+      )
+    );
+  }
+  return lines;
+};
+
 const renderMarkdown = (result, { maxListed = 50 } = {}) => {
   const heading = `## ${RISK_ICONS[result.risk]} Terraform plan risk: ${result.risk.toUpperCase()}`;
   const lines = [result.title ? `${heading} · ${markdownText(result.title)}` : heading, ''];
@@ -547,19 +825,24 @@ const renderMarkdown = (result, { maxListed = 50 } = {}) => {
   }
   lines.push(verdict(result), '');
 
-  const important = result.findings.filter(({ tier }) => tier === 'high' || tier === 'medium');
+  // A small plan gets one table for every tier; a large one collapses the low-risk changes.
+  const showAll = result.findings.length < FULL_TABLE_BELOW;
+  const important = result.findings.filter(
+    ({ tier }) => showAll || tier === 'high' || tier === 'medium'
+  );
   const byTier = (a, b) => TIERS.indexOf(b.tier) - TIERS.indexOf(a.tier);
   if (important.length > 0) lines.push(...findingsTable([...important].sort(byTier), maxListed));
 
-  const lower = result.findings.filter(({ tier }) => tier === 'low');
+  const lower = showAll ? [] : result.findings.filter(({ tier }) => tier === 'low');
   if (lower.length > 0) {
     lines.push(
       ...detailsBlock(
         `${plural(lower.length, 'lower-risk change')}`,
-        listLines(lower, maxListed, ({ address, action }) => `- ${code(address)}: ${action}`)
+        listLines(lower, maxListed, lowerLine)
       )
     );
   }
+  lines.push(...renderMovesAndImports(result, maxListed));
   if (result.tagsOnly.length > 0) {
     lines.push(
       ...detailsBlock(
@@ -591,14 +874,7 @@ const renderMarkdown = (result, { maxListed = 50 } = {}) => {
       ])
     );
   }
-  if (result.drift.length > 0) {
-    lines.push(
-      ...detailsBlock(
-        `${plural(result.drift.length, 'resource')} changed outside Terraform`,
-        listLines(result.drift, maxListed, ({ address, action }) => `- ${code(address)}: ${action}`)
-      )
-    );
-  }
+  lines.push(...renderDrift(result, maxListed));
   return lines.join('\n');
 };
 

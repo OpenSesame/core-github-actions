@@ -12,6 +12,9 @@ const {
   validatePlan,
 } = require('./summarize-tf-plan');
 
+const prodPlan = require('./fixtures/prod-provider-upgrade.plan.json');
+const stagePlan = require('./fixtures/stage-cross-account.plan.json');
+
 const PLAN_ENVELOPE = { format_version: '1.2', planned_values: {} };
 
 const SECRET = 'hunter2-do-not-print';
@@ -330,8 +333,11 @@ describe('summarizePlan', () => {
         type: 'aws_instance',
         action: 'update',
         attributes: ['instance_type'],
+        affectsPlan: true,
+        tier: 'none',
       },
     ]);
+    expect(result.counts.driftNoise).toBe(1);
     expect(result.risk).toBe('none');
   });
 
@@ -629,5 +635,385 @@ describe('main', () => {
 
   it('reports unknown when plan-json is empty', () => {
     expect(main(environment({ 'INPUT_PLAN-JSON': '' })).risk).toBe('unknown');
+  });
+});
+
+describe('low-tier detail and labels', () => {
+  const lambdaUpdate = (before, after) =>
+    resource('aws_lambda_function.a', ['update'], { before, after });
+
+  it.each(['source_code_hash', 'image_uri', 's3_object_version', 'filename', 's3_key'])(
+    'labels a change to %s as deploys-code',
+    attribute => {
+      const { findings } = summarize([lambdaUpdate({ [attribute]: 'a' }, { [attribute]: 'b' })]);
+      expect(findings[0].labels).toEqual(['deploys-code']);
+      expect(findings[0].tier).toBe('low');
+    }
+  );
+
+  it('adds no label to a change that does not deploy code', () => {
+    const { findings } = summarize([lambdaUpdate({ timeout: 1 }, { timeout: 2 })]);
+    expect(findings[0].labels).toEqual([]);
+  });
+
+  it('names the changed attributes and labels of low findings in the collapsed list', () => {
+    const many = Array.from({ length: 10 }, (_, index) =>
+      resource(`aws_lambda_function.f${index}`, ['update'], {
+        before: { source_code_hash: 'a' },
+        after: { source_code_hash: 'b' },
+      })
+    );
+    const markdown = renderMarkdown(summarize(many));
+    expect(markdown).toContain(
+      '- `aws_lambda_function.f0`: update (source_code_hash) · deploys-code'
+    );
+    expect(markdown).toContain('<summary>10 lower-risk changes</summary>');
+  });
+
+  it('shows every tier in one table when there are few findings', () => {
+    const markdown = renderMarkdown(summarize([lambdaUpdate({ a: 1 }, { a: 2 })]));
+    expect(markdown).toContain('| Risk | Resource | Action | Why |');
+    expect(markdown).toContain('| 🟢 low | `aws_lambda_function.a` | update |');
+    expect(markdown).not.toContain('lower-risk change');
+  });
+
+  it('accepts extra code deploy attributes from a rules file', () => {
+    const custom = compileRules(mergeRules(loadRules(), { codeDeployAttributes: ['layers'] }));
+    const result = summarizePlan(
+      {
+        ...PLAN_ENVELOPE,
+        resource_changes: [lambdaUpdate({ layers: ['a'] }, { layers: ['b'] })],
+      },
+      custom
+    );
+    expect(result.findings[0].labels).toEqual(['deploys-code']);
+  });
+});
+
+describe('moves and imports', () => {
+  it('counts moved and imported resources, including no-ops, and keeps the risk at none', () => {
+    const result = summarizePlan(prodPlan, rules);
+    expect(result.moves).toEqual([
+      {
+        address: 'aws_iam_role.worker',
+        type: 'aws_iam_role',
+        previousAddress: 'module.legacy.aws_iam_role.worker',
+      },
+      {
+        address: 'aws_iam_role_policy.worker',
+        type: 'aws_iam_role_policy',
+        previousAddress: 'module.legacy.aws_iam_role_policy.worker',
+      },
+    ]);
+    expect(result.imports).toEqual([{ address: 'aws_sqs_queue.jobs', type: 'aws_sqs_queue' }]);
+    expect(result.counts).toMatchObject({ moved: 2, imported: 1 });
+    expect(JSON.stringify(result)).not.toContain('fake-import-id');
+  });
+
+  it('ignores data sources and a previous address equal to the address', () => {
+    const result = summarize([
+      { ...resource('data.aws_x.a', ['read']), mode: 'data', previous_address: 'data.aws_x.b' },
+      { ...resource('aws_s3_bucket.a', ['no-op']), previous_address: 'aws_s3_bucket.a' },
+    ]);
+    expect(result.moves).toEqual([]);
+  });
+
+  it('keeps the risk of a moved resource that also changes', () => {
+    const result = summarize([
+      {
+        ...resource('aws_iam_role.a', ['update'], {
+          before: { assume_role_policy: 'a' },
+          after: { assume_role_policy: 'b' },
+        }),
+        previous_address: 'aws_iam_role.old',
+      },
+    ]);
+    expect(result.risk).toBe('medium');
+    expect(result.counts).toMatchObject({ moved: 1, update: 1 });
+  });
+
+  it('renders collapsed blocks and the verdict line', () => {
+    const markdown = renderMarkdown(summarizePlan(prodPlan, rules));
+    expect(markdown).toContain('<summary>2 resources moved</summary>');
+    expect(markdown).toContain('- `aws_iam_role.worker` (was `module.legacy.aws_iam_role.worker`)');
+    expect(markdown).toContain('<summary>1 resource imported</summary>');
+    expect(markdown).toContain('2 moved · 1 imported');
+  });
+});
+
+describe('drift', () => {
+  const drifted = summarizePlan(prodPlan, rules);
+
+  it('splits drift by relevant_attributes and ignores provider schema additions', () => {
+    expect(drifted.drift.map(({ address, affectsPlan }) => [address, affectsPlan])).toEqual([
+      ['aws_lambda_function.worker', false],
+      ['aws_cloudwatch_log_subscription_filter.worker', true],
+      ['aws_iam_role_policy_attachment.worker_logs', false],
+    ]);
+    expect(drifted.counts).toMatchObject({
+      driftDeleted: 1,
+      driftRelevant: 1,
+      driftBackground: 1,
+      driftNoise: 1,
+    });
+  });
+
+  it('reports resource drift that only changes noise attributes as ignored', () => {
+    const log = drifted.drift.find(({ address }) => address.includes('log_group'));
+    expect(log).toBeUndefined();
+  });
+
+  it('treats all drift as affecting the plan when relevant_attributes is absent', () => {
+    const { relevant_attributes: _omitted, ...older } = prodPlan;
+    const result = summarizePlan(older, rules);
+    expect(result.drift.every(({ affectsPlan }) => affectsPlan)).toBe(true);
+    expect(result.counts.driftBackground).toBe(0);
+  });
+
+  it('matches a relevant attribute only against the drifted attribute', () => {
+    const plan = {
+      ...PLAN_ENVELOPE,
+      resource_changes: [],
+      relevant_attributes: [{ resource: 'aws_instance.a', attribute: ['ami'] }],
+      resource_drift: [
+        resource('aws_instance.a', ['update'], {
+          before: { instance_type: 'a' },
+          after: { instance_type: 'b' },
+        }),
+        resource('aws_instance.b', ['update'], { before: { ami: 'a' }, after: { ami: 'b' } }),
+      ],
+    };
+    expect(summarizePlan(plan, rules).drift.map(({ affectsPlan }) => affectsPlan)).toEqual([
+      false,
+      false,
+    ]);
+    plan.relevant_attributes.push({ resource: 'aws_instance.a', attribute: ['instance_type', 0] });
+    expect(summarizePlan(plan, rules).drift[0].affectsPlan).toBe(true);
+  });
+
+  it('shows a deletion on its own and raises the risk for stateful and access control types', () => {
+    const attachment = drifted.drift.find(({ action }) => action === 'delete');
+    expect(attachment.tier).toBe('medium');
+    expect(drifted.risk).toBe('medium');
+    const markdown = renderMarkdown(drifted);
+    expect(markdown).toContain('### ⚠️ 1 deleted outside Terraform');
+    expect(markdown).toContain('`aws_iam_role_policy_attachment.worker_logs`');
+    expect(markdown).toContain('1 deleted outside Terraform ·');
+  });
+
+  it('keeps a deletion of an ordinary resource at low risk', () => {
+    const result = summarize([], {
+      resource_drift: [resource('aws_instance.a', ['delete'], { before: { ami: 'a' } })],
+    });
+    expect(result.risk).toBe('low');
+  });
+
+  it('lists background drift separately and counts ignored noise in the verdict', () => {
+    const markdown = renderMarkdown(drifted);
+    expect(markdown).toContain('1 resource changed outside Terraform that this plan uses');
+    expect(markdown).toContain('2 other changes outside Terraform that this plan does not use');
+    expect(markdown).toContain('2 background drift ignored');
+    expect(markdown).not.toContain('region');
+  });
+
+  it('accepts extra drift noise attributes from a rules file', () => {
+    const custom = compileRules(
+      mergeRules(loadRules(), { driftNoiseAttributes: ['filter_pattern'] })
+    );
+    expect(summarizePlan(prodPlan, custom).counts.driftRelevant).toBe(0);
+  });
+});
+
+describe('rule gaps and destinations', () => {
+  const stage = summarizePlan(stagePlan, rules);
+
+  it.each([
+    'aws_cloudwatch_event_permission',
+    'aws_cloudwatch_event_bus_policy',
+    'aws_cloudwatch_log_resource_policy',
+    'aws_ecr_repository_policy',
+    'aws_lambda_layer_version_permission',
+    'aws_api_gateway_rest_api_policy',
+  ])('treats %s as access control', type => {
+    const result = summarize([
+      resource(`${type}.a`, ['update'], { before: { x: 1 }, after: { x: 2 } }),
+    ]);
+    expect(result.findings[0].tier).toBe('medium');
+  });
+
+  it('does not treat scaling policies as access control', () => {
+    const result = summarize([
+      resource('aws_autoscaling_policy.a', ['update'], { before: { x: 1 }, after: { x: 2 } }),
+    ]);
+    expect(result.findings[0].tier).toBe('low');
+  });
+
+  it.each(['principal', 'principals', 'source_account', 'source_arn', 'condition'])(
+    'treats a change to %s as security-relevant',
+    attribute => {
+      const result = summarize([
+        resource('aws_sns_topic.a', ['update'], {
+          before: { [attribute]: 'a' },
+          after: { [attribute]: 'b' },
+        }),
+      ]);
+      expect(result.findings[0]).toMatchObject({ tier: 'medium' });
+      expect(result.findings[0].reasons[0]).toContain(attribute);
+    }
+  );
+
+  it.each([
+    ['aws_cloudwatch_event_target', 'arn'],
+    ['aws_sns_topic_subscription', 'endpoint'],
+    ['aws_lambda_event_source_mapping', 'function_name'],
+    ['aws_kinesis_firehose_delivery_stream', 'extended_s3_configuration.bucket_arn'],
+  ])('raises an update to %s.%s to medium', (type, attribute) => {
+    const [head, ...rest] = attribute.split('.');
+    const nest = value =>
+      rest.length > 0 ? { [head]: [{ [rest.join('.')]: value }] } : { [head]: value };
+    const result = summarize([
+      resource(`${type}.a`, ['update'], { before: nest('a'), after: nest('b') }),
+    ]);
+    expect(result.findings[0].tier).toBe('medium');
+    expect(result.findings[0].reasons).toContain('Changes where data is sent');
+  });
+
+  it('keeps an update to another attribute of a destination type low', () => {
+    const result = summarize([
+      resource('aws_cloudwatch_event_target.a', ['update'], {
+        before: { input: 'a' },
+        after: { input: 'b' },
+      }),
+    ]);
+    expect(result.findings[0].tier).toBe('low');
+  });
+
+  it('rates the cross-account stage plan medium for both resources', () => {
+    expect(stage.findings.map(({ tier }) => tier)).toEqual(['medium', 'medium']);
+    expect(stage.findings[1].reasons).toContain('Changes where data is sent');
+    expect(stage.findings[0].reasons[0]).toContain('principal');
+  });
+
+  it('adds destination rules from a rules file without removing defaults', () => {
+    const merged = mergeRules(loadRules(), {
+      destinationAttributesByType: { aws_cloudwatch_event_target: ['role_arn'], custom_x: ['to'] },
+    });
+    expect(merged.destinationAttributesByType.aws_cloudwatch_event_target).toEqual([
+      'arn',
+      'role_arn',
+    ]);
+    expect(merged.destinationAttributesByType.custom_x).toEqual(['to']);
+    expect(() => mergeRules(loadRules(), { destinationAttributesByType: [] })).toThrow(
+      'destinationAttributesByType'
+    );
+  });
+});
+
+describe('reverts-drift label', () => {
+  it('labels an update of an attribute that also drifted', () => {
+    const result = summarizePlan(prodPlan, rules);
+    const filter = result.findings.find(({ address }) => address.includes('subscription_filter'));
+    expect(filter.labels).toEqual(['reverts-drift']);
+  });
+
+  it('does not label an update of a different attribute of a drifted resource', () => {
+    const result = summarize(
+      [resource('aws_instance.a', ['update'], { before: { ami: 'a' }, after: { ami: 'b' } })],
+      {
+        resource_drift: [
+          resource('aws_instance.a', ['update'], {
+            before: { instance_type: 'a' },
+            after: { instance_type: 'b' },
+          }),
+        ],
+      }
+    );
+    expect(result.findings[0].labels).toEqual([]);
+  });
+
+  it('keeps deploys-code first and shows labels in the table', () => {
+    const result = summarize(
+      [
+        resource('aws_lambda_function.a', ['update'], {
+          before: { source_code_hash: 'a' },
+          after: { source_code_hash: 'b' },
+        }),
+      ],
+      {
+        resource_drift: [
+          resource('aws_lambda_function.a', ['update'], {
+            before: { source_code_hash: 'z' },
+            after: { source_code_hash: 'a' },
+          }),
+        ],
+      }
+    );
+    expect(result.findings[0].labels).toEqual(['deploys-code', 'reverts-drift']);
+    expect(renderMarkdown(result)).toContain('labels: deploys-code, reverts-drift');
+  });
+});
+
+describe('account change classification', () => {
+  const custom = compileRules(mergeRules(loadRules(), { classifyValues: true }));
+
+  it('is off by default', () => {
+    expect(loadRules().classifyValues).toBe(false);
+    expect(summarizePlan(stagePlan, rules).findings[0].labels).toEqual([]);
+  });
+
+  it('labels a changed account without emitting any account id', () => {
+    const result = summarizePlan(stagePlan, custom);
+    expect(result.findings.map(({ labels }) => labels)).toEqual([
+      ['changes-aws-account'],
+      ['changes-aws-account'],
+    ]);
+    const output = JSON.stringify(result) + renderMarkdown(result);
+    expect(output).not.toMatch(/\d{12}/);
+  });
+
+  it('does not label a change within one account', () => {
+    const result = summarizePlan(
+      {
+        ...PLAN_ENVELOPE,
+        resource_changes: [
+          resource('aws_cloudwatch_event_target.a', ['update'], {
+            before: { arn: 'arn:aws:sqs:us-east-1:111111111111:a' },
+            after: { arn: 'arn:aws:sqs:us-east-1:111111111111:b' },
+          }),
+        ],
+      },
+      custom
+    );
+    expect(result.findings[0].labels).toEqual([]);
+  });
+
+  it('cannot be turned off by a rules file', () => {
+    expect(
+      mergeRules({ ...loadRules(), classifyValues: true }, { classifyValues: false }).classifyValues
+    ).toBe(true);
+    expect(() => mergeRules(loadRules(), { classifyValues: 'yes' })).toThrow('classifyValues');
+  });
+});
+
+describe('verdict and report safety', () => {
+  it('summarizes updates, moves, deletions, and background drift in one line', () => {
+    const markdown = renderMarkdown(summarizePlan(prodPlan, rules));
+    expect(markdown).toContain(
+      '2 updates · 2 moved · 1 imported · 1 tags only · 1 deleted outside Terraform · 1 drifted resource used by this plan · 2 background drift ignored'
+    );
+  });
+
+  it('never prints values from the fixtures', () => {
+    const output =
+      JSON.stringify(summarizePlan(prodPlan, rules)) +
+      renderMarkdown(summarizePlan(prodPlan, rules));
+    for (const value of [
+      'fake-hash-new',
+      'fake-invoke-arn',
+      '111111111111',
+      'example-worker-role',
+    ]) {
+      expect(output).not.toContain(value);
+    }
   });
 });

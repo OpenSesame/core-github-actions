@@ -2,6 +2,40 @@
 
 All notable changes to the `summarize-tf-plan` action are documented in this file.
 
+## 1.1.0
+
+### Added
+
+- Findings carry a `labels` list. `deploys-code` marks a change to a code-deploy attribute
+  (`codeDeployAttributes`: `source_code_hash`, `image_uri`, `s3_object_version`, `filename`,
+  `s3_key`), and `reverts-drift` marks an update of an attribute that also drifted.
+- The markdown names the changed attributes and labels of lower-risk changes, and shows every tier
+  in one table when a plan has fewer than 10 findings.
+- Moved resources (`previous_address`) and imported resources (`importing`) are reported, even
+  when the plan changes nothing else: `counts.moved`, `counts.imported`, and the `moves` and
+  `imports` lists. They do not raise the risk.
+- Drift is split with the plan's `relevant_attributes` into changes this plan uses and background
+  changes, and `driftNoiseAttributes` (default `region` and the AWS provider 6.x additions) hides
+  provider schema noise. Each `drift` entry gains `affectsPlan` and `tier`, and `counts` gains
+  `driftDeleted`, `driftRelevant`, `driftBackground`, and `driftNoise`.
+- A resource deleted outside Terraform is listed on its own. It raises the risk to medium when it
+  is a stateful or access control type, and to low otherwise.
+- `destinationAttributesByType`: changing an attribute that sets where data is sent, such as
+  `aws_cloudwatch_event_target.arn`, makes an update medium ("Changes where data is sent").
+- Default access control types: `aws_cloudwatch_event_permission`,
+  `aws_cloudwatch_event_bus_policy`, `aws_cloudwatch_log_resource_policy`,
+  `aws_ecr_repository_policy`, `aws_lambda_layer_version_permission`, and
+  `aws_api_gateway_rest_api_policy`. Default sensitive attributes: `principal`, `principals`,
+  `source_account`, `source_arn`, and `condition`.
+- Opt-in `classifyValues` rule: labels a change as `changes-aws-account` when the AWS account in a
+  security or destination attribute changed. It never emits an account ID.
+
+### Changed
+
+- The verdict line also counts moves, imports, deletions outside Terraform, drift used by the
+  plan, and background drift. Without `relevant_attributes` all drift counts as used by the plan.
+- Plans that now match the new default rules can have a higher risk than under 1.0.0.
+
 ## 1.0.0
 
 ### Added

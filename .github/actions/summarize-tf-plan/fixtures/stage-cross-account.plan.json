@@ -1,0 +1,31 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.12.0",
+  "planned_values": {},
+  "resource_changes": [
+    {
+      "address": "aws_cloudwatch_event_permission.partner",
+      "type": "aws_cloudwatch_event_permission",
+      "change": {
+        "actions": ["update"],
+        "before": { "principal": "111111111111", "statement_id": "partner" },
+        "after": { "principal": "222222222222", "statement_id": "partner" }
+      }
+    },
+    {
+      "address": "aws_cloudwatch_event_target.partner",
+      "type": "aws_cloudwatch_event_target",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "arn": "arn:aws:events:us-east-1:111111111111:event-bus/example",
+          "rule": "example"
+        },
+        "after": {
+          "arn": "arn:aws:events:us-east-1:222222222222:event-bus/example",
+          "rule": "example"
+        }
+      }
+    }
+  ]
+}
