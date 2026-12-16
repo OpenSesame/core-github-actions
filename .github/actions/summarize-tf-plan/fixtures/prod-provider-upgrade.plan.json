@@ -1,0 +1,174 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.12.0",
+  "planned_values": {},
+  "resource_drift": [
+    {
+      "address": "aws_lambda_function.worker",
+      "type": "aws_lambda_function",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "function_name": "example-worker",
+          "region": null,
+          "response_streaming_invoke_arn": null,
+          "description": "old"
+        },
+        "after": {
+          "function_name": "example-worker",
+          "region": "us-east-1",
+          "response_streaming_invoke_arn": "fake-invoke-arn",
+          "description": "new"
+        }
+      }
+    },
+    {
+      "address": "aws_cloudwatch_log_group.worker",
+      "type": "aws_cloudwatch_log_group",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "name": "/example/worker",
+          "region": null,
+          "deletion_protection_enabled": null
+        },
+        "after": {
+          "name": "/example/worker",
+          "region": "us-east-1",
+          "deletion_protection_enabled": false
+        }
+      }
+    },
+    {
+      "address": "aws_cloudwatch_log_subscription_filter.worker",
+      "type": "aws_cloudwatch_log_subscription_filter",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "filter_pattern": " ",
+          "region": null
+        },
+        "after": {
+          "filter_pattern": "",
+          "region": "us-east-1"
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role_policy_attachment.worker_logs",
+      "type": "aws_iam_role_policy_attachment",
+      "change": {
+        "actions": ["delete"],
+        "before": {
+          "role": "example-worker-role",
+          "policy_arn": "arn:aws:iam::111111111111:policy/example"
+        },
+        "after": null
+      }
+    }
+  ],
+  "relevant_attributes": [
+    {
+      "resource": "aws_lambda_function.worker",
+      "attribute": ["source_code_hash"]
+    },
+    {
+      "resource": "aws_cloudwatch_log_subscription_filter.worker",
+      "attribute": ["filter_pattern"]
+    }
+  ],
+  "resource_changes": [
+    {
+      "address": "aws_lambda_function.worker",
+      "type": "aws_lambda_function",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "source_code_hash": "fake-hash-old",
+          "last_modified": "2025-01-01"
+        },
+        "after": {
+          "source_code_hash": "fake-hash-new",
+          "last_modified": "2025-02-01"
+        },
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "aws_cloudwatch_log_subscription_filter.worker",
+      "type": "aws_cloudwatch_log_subscription_filter",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "filter_pattern": "",
+          "destination_arn": "arn:aws:lambda:us-east-1:111111111111:function:example"
+        },
+        "after": {
+          "filter_pattern": " ",
+          "destination_arn": "arn:aws:lambda:us-east-1:111111111111:function:example"
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.assets",
+      "type": "aws_s3_bucket",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "tags": {
+            "Team": "a"
+          }
+        },
+        "after": {
+          "tags": {
+            "Team": "b"
+          }
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role.worker",
+      "previous_address": "module.legacy.aws_iam_role.worker",
+      "type": "aws_iam_role",
+      "change": {
+        "actions": ["no-op"],
+        "before": {
+          "name": "example-worker-role"
+        },
+        "after": {
+          "name": "example-worker-role"
+        }
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.worker",
+      "previous_address": "module.legacy.aws_iam_role_policy.worker",
+      "type": "aws_iam_role_policy",
+      "change": {
+        "actions": ["no-op"],
+        "before": {
+          "policy": "fake"
+        },
+        "after": {
+          "policy": "fake"
+        }
+      }
+    },
+    {
+      "address": "aws_sqs_queue.jobs",
+      "type": "aws_sqs_queue",
+      "change": {
+        "actions": ["no-op"],
+        "importing": {
+          "id": "fake-import-id"
+        },
+        "before": {
+          "name": "jobs"
+        },
+        "after": {
+          "name": "jobs"
+        }
+      }
+    }
+  ]
+}

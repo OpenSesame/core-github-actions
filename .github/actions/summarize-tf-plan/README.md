@@ -34,13 +34,13 @@ can read later.
 
 ### Risk tiers
 
-| Tier     | Meaning                                                                                                                         |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `high`   | A destroy that is not part of a replace, or a replace of a stateful resource.                                                   |
-| `medium` | Any other replace, an update to an access control resource, or an update to a security-relevant attribute such as `kms_key_id`. |
-| `low`    | Creates, other updates, and anything in `lowRiskTypes`.                                                                         |
-| `none`   | No meaningful change. Tags-only and noise-only updates are listed, but they do not raise the risk.                              |
-| unknown  | The plan could not be summarized.                                                                                               |
+| Tier     | Meaning                                                                                                                                                                                                                                                              |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `high`   | A destroy that is not part of a replace, or a replace of a stateful resource.                                                                                                                                                                                        |
+| `medium` | Any other replace, an update to an access control resource, to a security-relevant attribute such as `kms_key_id`, or to a destination attribute such as `aws_cloudwatch_event_target.arn`. A resource deleted outside Terraform that is stateful or access control. |
+| `low`    | Creates, other updates, and anything in `lowRiskTypes`. Any other resource deleted outside Terraform.                                                                                                                                                                |
+| `none`   | No meaningful change. Tags-only, noise-only, moved, and imported resources and background drift are listed, but they do not raise the risk.                                                                                                                          |
+| unknown  | The plan could not be summarized.                                                                                                                                                                                                                                    |
 
 ## 🔒 Permissions
 
@@ -71,6 +71,33 @@ No GitHub permissions are required.
 | `destroy-count`  | Resources destroyed without being replaced.    |
 | `replace-count`  | Resources replaced.                            |
 
+### Labels
+
+A finding's `labels` say what kind of change it is. They never change the tier.
+
+| Label                 | Meaning                                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------------- |
+| `deploys-code`        | A `codeDeployAttributes` attribute changed, so the update redeploys code.                     |
+| `reverts-drift`       | The plan updates an attribute that also drifted: an undone manual change or a perpetual diff. |
+| `changes-aws-account` | Opt-in `classifyValues`: the AWS account in a security or destination attribute changed.      |
+
+### Drift
+
+`resource_drift` lists changes made outside Terraform. The action hides tag-only and
+`driftNoiseAttributes` changes, which are mostly provider schema additions after an upgrade, and
+counts them in `counts.driftNoise`. With `relevant_attributes` in the plan, each remaining entry
+has `affectsPlan` set when the plan depends on it; without it every entry counts as used by the
+plan. A deletion is listed on its own, and it raises the risk to medium for a stateful or access
+control type and to low otherwise.
+
+### `classifyValues`
+
+Off by default. A rules file can turn it on but never off. The action then compares the AWS
+account IDs inside the old and new value of a security or destination attribute and adds the
+`changes-aws-account` label when one differs. The IDs are compared in memory and dropped: no
+report holds a value or an account ID. It is opt-in because it is the only place the action
+reads attribute values for more than equality.
+
 ### `tfplan-risk.json` (schema 1)
 
 ```json
@@ -86,7 +113,13 @@ No GitHub permissions are required.
     "forget": 0,
     "other": 0,
     "tagsOnly": 4,
-    "noiseOnly": 0
+    "noiseOnly": 0,
+    "moved": 1,
+    "imported": 0,
+    "driftDeleted": 0,
+    "driftRelevant": 0,
+    "driftBackground": 1,
+    "driftNoise": 5
   },
   "findings": [
     {
@@ -97,13 +130,25 @@ No GitHub permissions are required.
       "reasons": ["Destroys a stateful resource and its data"],
       "attributes": [],
       "replacePaths": [],
-      "actionReason": null
+      "actionReason": null,
+      "labels": []
     }
   ],
+  "moves": [{ "address": "aws_iam_role.app", "type": "aws_iam_role", "previousAddress": "aws_iam_role.old" }],
+  "imports": [],
   "tagsOnly": ["aws_s3_bucket.logs"],
   "noiseOnly": [],
   "noiseAttributes": [{ "attribute": "aws_lambda_function.last_modified", "count": 2 }],
-  "drift": []
+  "drift": [
+    {
+      "address": "aws_lambda_function.app",
+      "type": "aws_lambda_function",
+      "action": "update",
+      "attributes": ["description"],
+      "affectsPlan": false,
+      "tier": "none"
+    }
+  ]
 }
 ```
 
@@ -114,16 +159,23 @@ The schema only gains fields within a major version, so a gate can rely on the o
 The defaults live in [default-rules.json](default-rules.json) and cover AWS, GitHub, and Okta
 resources. A `rules-file` adds to each list:
 
-| Key                     | Effect                                                                                                                            |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `statefulTypes`         | Destroying or replacing these is high risk.                                                                                       |
-| `accessControlTypes`    | Updating or replacing these is at least medium risk.                                                                              |
-| `lowRiskTypes`          | Destroying or replacing these stays low, such as `null_resource`, unless a stateful or access control rule also matches the type. |
-| `sensitiveAttributes`   | Changing one of these attributes, at any depth, makes an update medium risk.                                                      |
-| `tagAttributes`         | Attributes that count as tags.                                                                                                    |
-| `noiseAttributes`       | Attributes ignored for every type.                                                                                                |
-| `noiseAttributesByType` | Attributes ignored for one type, keyed by type.                                                                                   |
-| `maxListed`             | How many items each list in the markdown shows before "…and N more".                                                              |
+| Key                           | Effect                                                                                                                            |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `statefulTypes`               | Destroying or replacing these is high risk.                                                                                       |
+| `accessControlTypes`          | Updating or replacing these is at least medium risk.                                                                              |
+| `lowRiskTypes`                | Destroying or replacing these stays low, such as `null_resource`, unless a stateful or access control rule also matches the type. |
+| `sensitiveAttributes`         | Changing one of these attributes, at any depth, makes an update medium risk.                                                      |
+| `tagAttributes`               | Attributes that count as tags.                                                                                                    |
+| `noiseAttributes`             | Attributes ignored for every type.                                                                                                |
+| `noiseAttributesByType`       | Attributes ignored for one type, keyed by type.                                                                                   |
+| `codeDeployAttributes`        | Attributes whose change labels a finding `deploys-code`, at any depth.                                                            |
+| `driftNoiseAttributes`        | Attributes ignored in drift only, by default `region` and the AWS provider 6.x additions.                                         |
+| `destinationAttributesByType` | Attributes, keyed by type, that set where data is sent. Updating one is medium risk.                                              |
+| `classifyValues`              | `true` turns on the `changes-aws-account` label. See above.                                                                       |
+| `maxListed`                   | How many items each list in the markdown shows before "…and N more".                                                              |
+
+Access control types are listed by name. Wildcards such as `*_policy` and `*_permission` are not
+used, because they also match scaling policies and similar resources.
 
 Type and attribute entries accept `*` as a wildcard. An attribute entry also covers everything
 nested under it.
@@ -136,7 +188,7 @@ nested under it.
 
 - name: Summarize plan
   id: summarize
-  uses: OpenSesame/core-github-actions/.github/actions/summarize-tf-plan@actions/summarize-tf-plan/v1.0.0
+  uses: OpenSesame/core-github-actions/.github/actions/summarize-tf-plan@actions/summarize-tf-plan/v1.1.0
   with:
     plan-json: tfplan.json
     title: ${{ inputs.environment }}
