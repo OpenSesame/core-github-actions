@@ -259,8 +259,6 @@ jobs:
           if [ -f tfplan ]; then
             WORKSPACE_NAME=$(basename "$(pwd)")
 
-            terraform show tfplan -no-color > tfplan.txt
-
             {
               echo "## 🚀 Terraform Plan Summary"
               echo ""
@@ -273,16 +271,6 @@ jobs:
                 cat "$RISK_MARKDOWN"
                 echo ""
               fi
-              echo "<details>"
-              echo "<summary><strong>📋 Click to view detailed Terraform plan</strong></summary>"
-              echo ""
-              echo "~~~ terraform"
-              cat tfplan.txt
-              echo "~~~"
-              echo ""
-              echo "</details>"
-              echo ""
-              echo "---"
             } >> "$GITHUB_STEP_SUMMARY"
           else
             {
@@ -291,6 +279,27 @@ jobs:
               echo "No Terraform plan file found in \`$(pwd)\`"
               echo ""
               echo "This may indicate an issue with the Terraform plan generation."
+              echo ""
+              echo "---"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The full plan is written in its own step because GitHub drops a step's whole summary when it
+      # is over 1 MiB. A very large plan then can't hide the details and risk summary above it.
+      - name: Write full plan summary
+        id: write-full-plan
+        run: |
+          if [ -f tfplan ]; then
+            terraform show tfplan -no-color > tfplan.txt
+            {
+              echo "<details>"
+              echo "<summary><strong>📋 Click to view detailed Terraform plan</strong></summary>"
+              echo ""
+              echo "~~~ terraform"
+              cat tfplan.txt
+              echo "~~~"
+              echo ""
+              echo "</details>"
               echo ""
               echo "---"
             } >> "$GITHUB_STEP_SUMMARY"
