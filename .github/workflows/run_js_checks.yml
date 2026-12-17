@@ -13,6 +13,11 @@ on:
         type: boolean
         required: false
         default: false
+      node-max-old-space-size:
+        description: Node heap limit in MB for the Lint step only (sets --max-old-space-size), for type-aware ESLint that runs out of memory; a positive integer, or empty for Node's default
+        type: string
+        required: false
+        default: ''
     secrets:
       ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN:
         description: Read-only token for the org's GitHub Packages npm registry, needed when the repository depends on private @opensesame packages
@@ -119,7 +124,17 @@ jobs:
       - name: Lint
         id: lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.install-nested.outcome != 'failure' }}
-        run: npm run lint:js
+        env:
+          MAX_OLD_SPACE_SIZE: ${{ inputs.node-max-old-space-size }}
+        run: |
+          if [[ -n "$MAX_OLD_SPACE_SIZE" ]]; then
+            if [[ ! "$MAX_OLD_SPACE_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::node-max-old-space-size must be a positive integer number of MB, got '$MAX_OLD_SPACE_SIZE'."
+              exit 1
+            fi
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$MAX_OLD_SPACE_SIZE"
+          fi
+          npm run lint:js
 
       - name: Check formatting
         id: format

@@ -11,6 +11,9 @@ All notable changes to the **run_js_checks** reusable workflow are documented in
   `package-lock.json`, with the same `ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN`, so ESLint can resolve
   each package's types. A directory with a `package.json` but no lockfile is skipped with a
   warning. The Node cache then covers every `package-lock.json`.
+- An optional `node-max-old-space-size` input (MB, default empty). When set, the Lint step runs with
+  `NODE_OPTIONS=--max-old-space-size=<n>`, for type-aware ESLint that exhausts Node's default heap.
+  It must be a positive integer or the Lint step fails. Install and format are unaffected.
 
 ## 1.0.2
 

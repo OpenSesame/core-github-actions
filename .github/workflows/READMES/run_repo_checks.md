@@ -121,6 +121,7 @@ several:
 | ------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `commit-identifier`       | Triggering ref or SHA | Commit SHA, tag, or branch to check                                                                                                                   |
 | `install-nested-packages` | `false`               | Passed to the JS job: also run `npm ci` in every other directory with a tracked `package-lock.json`, for repositories with packages in subdirectories |
+| `node-max-old-space-size` | empty                 | Passed to the JS job: Node heap limit in MB for its Lint step; empty keeps Node's default                                                             |
 
 ## Secrets
 

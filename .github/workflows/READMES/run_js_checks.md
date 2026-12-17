@@ -51,6 +51,10 @@ devDependencies), then runs each script with `npm run`:
   with a `package.json` but no tracked lockfile (such as vendored code or workspace members), and
   fails if an `npm ci` fails, which skips the script steps. The Node cache covers every
   `package-lock.json`.
+- With `node-max-old-space-size` set to a number of MB, the Lint step runs with
+  `NODE_OPTIONS=--max-old-space-size=<n>` (appended to any existing `NODE_OPTIONS`). Use it when
+  type-aware ESLint dies with "JavaScript heap out of memory". A value that isn't a positive integer
+  fails the Lint step. Install and format are unaffected.
 - The job fails if any step failed.
 
 ## Inputs
@@ -59,6 +63,7 @@ devDependencies), then runs each script with `npm run`:
 | ------------------------- | --------------------- | ----------------------------------------------------------------------------- |
 | `commit-identifier`       | Triggering ref or SHA | Commit SHA, tag, or branch to check                                           |
 | `install-nested-packages` | `false`               | Also run `npm ci` in every other directory with a tracked `package-lock.json` |
+| `node-max-old-space-size` | empty                 | Node heap limit in MB for the Lint step only; empty keeps Node's default      |
 
 ## Secrets
 

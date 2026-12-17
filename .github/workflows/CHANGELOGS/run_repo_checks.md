@@ -8,6 +8,7 @@ All notable changes to the **run_repo_checks** reusable workflow are documented 
 
 - An optional `install-nested-packages` input (default `false`), passed to the JS job, which calls
   `run_js_checks` 1.1.0 from the same commit.
+- An optional `node-max-old-space-size` input (default empty), passed to the JS job.
 
 ## 1.1.0
 

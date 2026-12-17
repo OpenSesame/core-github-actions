@@ -116,3 +116,60 @@ describe('run_js_checks nested package install', () => {
     expect(result.calls).toHaveLength(1);
   });
 });
+
+describe('run_js_checks lint heap limit', () => {
+  const { createRepository, extractRunScript, runScript } = require('./workflow-test-helpers');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+
+  const lint = (size, nodeOptions = '') => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-npm-'));
+    fs.writeFileSync(
+      path.join(bin, 'npm'),
+      '#!/bin/bash\necho "ran:$*:options=${NODE_OPTIONS:-}"\n',
+      { mode: 0o755 }
+    );
+    const repository = createRepository({ 'package.json': '{}' });
+    try {
+      return runScript(extractRunScript(workflowFile, 'checks', 'Lint'), {
+        cwd: repository,
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          MAX_OLD_SPACE_SIZE: size,
+          NODE_OPTIONS: nodeOptions,
+        },
+      });
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+      fs.rmSync(repository, { recursive: true, force: true });
+    }
+  };
+
+  test('leaves NODE_OPTIONS alone when the input is empty', () => {
+    const result = lint('');
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('ran:run lint:js:options=\n');
+  });
+
+  test('sets the heap limit, keeping existing NODE_OPTIONS', () => {
+    expect(lint('8192').stdout).toContain('options=--max-old-space-size=8192\n');
+    expect(lint('4096', '--trace-warnings').stdout).toContain(
+      'options=--trace-warnings --max-old-space-size=4096\n'
+    );
+  });
+
+  test.each(['0', '-1', '8g', '08192', '1.5', ' 8192', '8192; echo hi'])(
+    'fails without linting for the invalid value %j',
+    value => {
+      const result = lint(value);
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(
+        '::error::node-max-old-space-size must be a positive integer'
+      );
+      expect(result.stdout).not.toContain('ran:');
+    }
+  );
+});
