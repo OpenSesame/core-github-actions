@@ -13,7 +13,8 @@
 //
 // Beyond the tiers, a finding can carry labels (what kind of change it is, such as deploys-code),
 // the plan lists resources that were moved or imported, and drift (changes made outside
-// Terraform) is split into what this plan uses, what is background, and what was deleted.
+// Terraform) is split into what this plan uses, what is background, and what was deleted. Drift
+// that the plan puts back is reported once, on the plan's own finding.
 
 const { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
@@ -39,6 +40,8 @@ const TYPE_RULE_LISTS = ['noiseAttributesByType', 'destinationAttributesByType']
 // low ones.
 const FULL_TABLE_BELOW = 10;
 const ATTRIBUTES_SHOWN = 5;
+const REVERTS_DRIFT = 'reverts-drift';
+const REVERTS_DRIFT_TEXT = 'undoes a change made outside Terraform (a perpetual diff if it recurs)';
 const ACCOUNT_IN_ARN = /^arn:[^:]*:[^:]*:[^:]*:(\d{12}):/;
 const ACCOUNT_ID = /^\d{12}$/;
 const KNOWN_ACTIONS = new Set(['create', 'update', 'delete', 'no-op', 'read', 'forget']);
@@ -445,6 +448,7 @@ const emptyCounts = () => ({
   driftRelevant: 0,
   driftBackground: 0,
   driftNoise: 0,
+  driftReverted: 0,
 });
 
 const toFinding = ({
@@ -553,6 +557,7 @@ const summarizeDrift = (plan, rules) => {
       attributes: entry.attributes,
       affectsPlan: driftAffectsPlan(index, entry),
       tier: driftTier(entry, rules),
+      revertedByPlan: false,
       paths: entry.paths,
     });
   }
@@ -561,16 +566,34 @@ const summarizeDrift = (plan, rules) => {
 
 // Marks an update that changes an attribute which also drifted: the plan is putting back what
 // changed outside Terraform, whether a manual edit or a provider that keeps seeing a difference.
+// Returns the attributes each labeled finding changes, by address.
 const markRevertsDrift = (entries, drift) => {
   const drifted = new Map();
   for (const { address, paths } of drift) {
     drifted.set(address, new Set([...(drifted.get(address) ?? []), ...paths]));
   }
+  const reverting = new Map();
   for (const entry of entries) {
     const paths = drifted.get(entry.address);
     if (entry.category === 'finding' && paths && entry.paths.some(path => paths.has(path))) {
-      entry.labels.push('reverts-drift');
+      entry.labels.push(REVERTS_DRIFT);
+      reverting.set(entry.address, new Set(entry.paths));
     }
+  }
+  return reverting;
+};
+
+// Drift whose every attribute the plan changes back is already described by the plan's finding,
+// so it is marked revertedByPlan and the markdown does not list it a second time. A deletion is
+// never folded in: the resource is gone from the provider.
+const markDriftRevertedByPlan = (drift, reverting) => {
+  for (const item of drift) {
+    const planned = reverting.get(item.address);
+    item.revertedByPlan =
+      item.action !== 'delete' &&
+      planned !== undefined &&
+      item.paths.length > 0 &&
+      item.paths.every(path => planned.has(path));
   }
 };
 
@@ -602,7 +625,7 @@ const summarizePlan = (plan, rules, { title = '' } = {}) => {
     .filter(Boolean);
 
   const { drift, ignored } = summarizeDrift(plan, rules);
-  markRevertsDrift(entries, drift);
+  markDriftRevertedByPlan(drift, markRevertsDrift(entries, drift));
 
   const findings = [];
   const tagsOnly = [];
@@ -631,13 +654,13 @@ const summarizePlan = (plan, rules, { title = '' } = {}) => {
   counts.moved = moves.length;
   counts.imported = imports.length;
   counts.driftDeleted = drift.filter(({ action }) => action === 'delete').length;
-  counts.driftRelevant = drift.filter(
-    ({ action, affectsPlan }) => action !== 'delete' && affectsPlan
-  ).length;
-  counts.driftBackground = drift.filter(
-    ({ action, affectsPlan }) => action !== 'delete' && !affectsPlan
-  ).length;
+  const unexplained = drift.filter(
+    ({ action, revertedByPlan }) => action !== 'delete' && !revertedByPlan
+  );
+  counts.driftRelevant = unexplained.filter(({ affectsPlan }) => affectsPlan).length;
+  counts.driftBackground = unexplained.filter(({ affectsPlan }) => !affectsPlan).length;
   counts.driftNoise = ignored;
+  counts.driftReverted = drift.filter(({ revertedByPlan }) => revertedByPlan).length;
 
   const noiseTally = new Map();
   tallyNoise(entries, noiseTally);
@@ -718,13 +741,22 @@ const detailsBlock = (summary, lines, { open = false } = {}) => [
   '',
 ];
 
+// reverts-drift is spelled out, since the drift it undoes is not listed again.
+const labelParts = (labels = [], prefix = '') => {
+  const others = labels.filter(label => label !== REVERTS_DRIFT);
+  return [
+    ...(others.length > 0 ? [`${prefix}${others.join(', ')}`] : []),
+    ...(labels.includes(REVERTS_DRIFT) ? [REVERTS_DRIFT_TEXT] : []),
+  ];
+};
+
 const findingWhy = finding => {
   const parts = [...finding.reasons];
   if (finding.replacePaths.length > 0) parts.push(`forced by ${finding.replacePaths.join(', ')}`);
   if (finding.attributes.length > 0) {
     parts.push(`changes ${finding.attributes.slice(0, ATTRIBUTES_SHOWN).join(', ')}`);
   }
-  if (finding.labels?.length > 0) parts.push(`labels: ${finding.labels.join(', ')}`);
+  parts.push(...labelParts(finding.labels, 'labels: '));
   return parts.join('; ');
 };
 
@@ -737,16 +769,55 @@ const attributeList = attributes => {
 };
 
 const lowerLine = ({ address, action, attributes, labels = [] }) => {
-  const labelText = labels.length > 0 ? ` · ${labels.join(', ')}` : '';
+  const labelText = labelParts(labels)
+    .map(part => ` · ${part}`)
+    .join('');
   return `- ${code(address)}: ${action}${attributeList(attributes)}${labelText}`;
 };
+
+// Splits an address at the dots between its steps. A dot inside a quoted for_each key, such as
+// ["a.b"], is part of the key, so the steps always join back into the address.
+const addressSteps = address => {
+  const steps = [''];
+  let quoted = false;
+  let escaped = false;
+  for (const char of address) {
+    if (escaped) escaped = false;
+    else if (quoted && char === '\\') escaped = true;
+    else if (char === '"') quoted = !quoted;
+    else if (char === '.' && !quoted) {
+      steps.push('');
+      continue;
+    }
+    steps[steps.length - 1] += char;
+  }
+  return steps;
+};
+
+// Splits an address into lines for the table: the resource (type.name, or data.type.name) first,
+// then each module it sits in, innermost first.
+const addressLines = address => {
+  const steps = addressSteps(address);
+  const modules = [];
+  let start = 0;
+  while (steps[start] === 'module' && start + 2 < steps.length) {
+    modules.unshift(`module.${steps[start + 1]}`);
+    start += 2;
+  }
+  return [steps.slice(start).join('.'), ...modules];
+};
+
+const addressCell = address =>
+  addressLines(address)
+    .map(line => `\`${tableCell(line)}\``)
+    .join('<br>');
 
 const findingsTable = (findings, limit) => {
   const rows = findings
     .slice(0, limit)
     .map(
       finding =>
-        `| ${RISK_ICONS[finding.tier]} ${finding.tier} | \`${tableCell(finding.address)}\` | ${finding.action} | ${tableCell(findingWhy(finding))} |`
+        `| ${RISK_ICONS[finding.tier]} ${finding.tier} | ${addressCell(finding.address)} | ${finding.action} | ${tableCell(findingWhy(finding))} |`
     );
   if (findings.length > limit) rows.push(`| | …and ${findings.length - limit} more | | |`);
   return ['| Risk | Resource | Action | Why |', '| --- | --- | --- | --- |', ...rows, ''];
@@ -776,11 +847,13 @@ const driftLine = ({ address, action, attributes }) =>
 
 // Drift is what changed outside Terraform. A deletion is shown on its own and open, since the
 // resource is gone from the provider. The rest is split by relevant_attributes into what this
-// plan uses and background that it does not.
+// plan uses and background that it does not. Drift the plan reverts is left to its finding.
 const renderDrift = (result, maxListed) => {
   const drift = result.drift ?? [];
   const deleted = drift.filter(({ action }) => action === 'delete');
-  const others = drift.filter(({ action }) => action !== 'delete');
+  const others = drift.filter(
+    ({ action, revertedByPlan }) => action !== 'delete' && !revertedByPlan
+  );
   const relevant = others.filter(({ affectsPlan }) => affectsPlan);
   const background = others.filter(({ affectsPlan }) => !affectsPlan);
   const lines = [];

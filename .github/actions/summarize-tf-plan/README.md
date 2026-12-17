@@ -88,7 +88,9 @@ A finding's `labels` say what kind of change it is. They never change the tier.
 counts them in `counts.driftNoise`. With `relevant_attributes` in the plan, each remaining entry
 has `affectsPlan` set when the plan depends on it; without it every entry counts as used by the
 plan. A deletion is listed on its own, and it raises the risk to medium for a stateful or access
-control type and to low otherwise.
+control type and to low otherwise. Drift whose every attribute the plan changes back has
+`revertedByPlan` set and counts in `counts.driftReverted` instead: the markdown reports it once,
+on the plan's `reverts-drift` finding.
 
 ### `classifyValues`
 
@@ -119,7 +121,8 @@ reads attribute values for more than equality.
     "driftDeleted": 0,
     "driftRelevant": 0,
     "driftBackground": 1,
-    "driftNoise": 5
+    "driftNoise": 5,
+    "driftReverted": 0
   },
   "findings": [
     {
@@ -146,7 +149,8 @@ reads attribute values for more than equality.
       "action": "update",
       "attributes": ["description"],
       "affectsPlan": false,
-      "tier": "none"
+      "tier": "none",
+      "revertedByPlan": false
     }
   ]
 }

@@ -2,6 +2,20 @@
 
 All notable changes to the `summarize-tf-plan` action are documented in this file.
 
+## 1.2.0
+
+### Changed
+
+- Drift that the plan changes back is no longer listed a second time. It is reported once, on the
+  `reverts-drift` finding, which the markdown now spells out ("undoes a change made outside
+  Terraform"). Such drift no longer counts as used by the plan or as background drift.
+- The findings table shows each address on several lines: the resource (`type.name`) first, then
+  each module it sits in, innermost first. The JSON keeps the full address.
+
+### Added
+
+- Each `drift` entry gains `revertedByPlan`, and `counts` gains `driftReverted`.
+
 ## 1.1.0
 
 ### Added

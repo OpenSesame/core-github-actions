@@ -335,6 +335,7 @@ describe('summarizePlan', () => {
         attributes: ['instance_type'],
         affectsPlan: true,
         tier: 'none',
+        revertedByPlan: false,
       },
     ]);
     expect(result.counts.driftNoise).toBe(1);
@@ -752,9 +753,10 @@ describe('drift', () => {
     ]);
     expect(drifted.counts).toMatchObject({
       driftDeleted: 1,
-      driftRelevant: 1,
+      driftRelevant: 0,
       driftBackground: 1,
       driftNoise: 1,
+      driftReverted: 1,
     });
   });
 
@@ -838,17 +840,132 @@ describe('drift', () => {
 
   it('lists background drift separately and counts ignored noise in the verdict', () => {
     const markdown = renderMarkdown(drifted);
-    expect(markdown).toContain('1 resource changed outside Terraform that this plan uses');
     expect(markdown).toContain('2 other changes outside Terraform that this plan does not use');
     expect(markdown).toContain('2 background drift ignored');
     expect(markdown).not.toContain('region');
+  });
+
+  it('lists drift this plan uses, open, when the plan does not revert it', () => {
+    const result = summarize([], {
+      relevant_attributes: [{ resource: 'aws_instance.a', attribute: ['ami'] }],
+      resource_drift: [
+        resource('aws_instance.a', ['update'], { before: { ami: 'a' }, after: { ami: 'b' } }),
+      ],
+    });
+    const markdown = renderMarkdown(result);
+    expect(result.counts.driftRelevant).toBe(1);
+    expect(markdown).toContain('1 drifted resource used by this plan');
+    expect(markdown).toContain(
+      '<details open>\n<summary>1 resource changed outside Terraform that this plan uses</summary>'
+    );
   });
 
   it('accepts extra drift noise attributes from a rules file', () => {
     const custom = compileRules(
       mergeRules(loadRules(), { driftNoiseAttributes: ['filter_pattern'] })
     );
-    expect(summarizePlan(prodPlan, custom).counts.driftRelevant).toBe(0);
+    const result = summarizePlan(prodPlan, custom);
+    expect(result.counts).toMatchObject({ driftRelevant: 0, driftReverted: 0, driftNoise: 2 });
+  });
+});
+
+describe('resource column', () => {
+  const row = address =>
+    renderMarkdown(summarize([resource(address, ['delete'])]))
+      .split('\n')
+      .find(line => line.startsWith('| 🔴'));
+
+  it('puts the resource first and then each module, innermost first', () => {
+    expect(
+      row(
+        'module.common.module.lambda.module.trigger.aws_cloudwatch_log_subscription_filter.instance'
+      )
+    ).toContain(
+      '| `aws_cloudwatch_log_subscription_filter.instance`<br>`module.trigger`<br>`module.lambda`<br>`module.common` |'
+    );
+  });
+
+  it('keeps index keys whole, even when they hold dots', () => {
+    expect(row('module.a["x.y"].module.b[0].aws_s3_bucket.c["k.v"]')).toContain(
+      '| `aws_s3_bucket.c["k.v"]`<br>`module.b[0]`<br>`module.a["x.y"]` |'
+    );
+    expect(row('module.a["q\\".r"].aws_s3_bucket.c')).toContain(
+      '| `aws_s3_bucket.c`<br>`module.a["q\\".r"]` |'
+    );
+  });
+
+  it('keeps data sources together and leaves a root resource on one line', () => {
+    expect(row('module.a.data.aws_iam_policy_document.d')).toContain(
+      '| `data.aws_iam_policy_document.d`<br>`module.a` |'
+    );
+    expect(row('aws_instance.a')).toContain('| `aws_instance.a` |');
+  });
+});
+
+describe('drift the plan reverts', () => {
+  // The dev salesforce-order-automation case: AWS drops filter_pattern, and the plan sets it again.
+  const filter = (address, before, after) =>
+    resource(address, ['update'], {
+      before: { name: 'n', filter_pattern: before },
+      after: { name: 'n', filter_pattern: after },
+    });
+  const addresses = [
+    'aws_cloudwatch_log_subscription_filter.a',
+    'aws_cloudwatch_log_subscription_filter.b',
+  ];
+  const perpetual = summarize(
+    addresses.map(address => filter(address, null, ' ')),
+    {
+      relevant_attributes: [],
+      resource_drift: addresses.map(address => filter(address, ' ', null)),
+    }
+  );
+
+  it('marks drift the plan changes back and leaves it out of the drift counts', () => {
+    expect(perpetual.drift.map(({ revertedByPlan }) => revertedByPlan)).toEqual([true, true]);
+    expect(perpetual.counts).toMatchObject({
+      update: 2,
+      driftRelevant: 0,
+      driftBackground: 0,
+      driftReverted: 2,
+    });
+  });
+
+  it('reports each resource once, on its finding', () => {
+    const markdown = renderMarkdown(perpetual);
+    expect(markdown).toContain('\n2 updates\n');
+    expect(markdown).not.toContain('outside Terraform that this plan');
+    expect(markdown).not.toContain('background drift');
+    expect(markdown).not.toContain('reverts-drift');
+    expect(markdown.match(/undoes a change made outside Terraform/g)).toHaveLength(2);
+  });
+
+  it('keeps drift listed when the plan changes back only some of its attributes', () => {
+    const result = summarize(
+      [resource('aws_instance.a', ['update'], { before: { ami: 'b' }, after: { ami: 'a' } })],
+      {
+        relevant_attributes: [],
+        resource_drift: [
+          resource('aws_instance.a', ['update'], {
+            before: { ami: 'a', instance_type: 'a' },
+            after: { ami: 'b', instance_type: 'b' },
+          }),
+        ],
+      }
+    );
+    expect(result.findings[0].labels).toEqual(['reverts-drift']);
+    expect(result.drift[0].revertedByPlan).toBe(false);
+    expect(result.counts.driftBackground).toBe(1);
+    expect(renderMarkdown(result)).toContain('`aws_instance.a`: update (ami, instance_type)');
+  });
+
+  it('never folds a deletion outside Terraform into a finding', () => {
+    const result = summarize(
+      [resource('aws_sqs_queue.a', ['create'], { before: null, after: { name: 'q' } })],
+      { resource_drift: [resource('aws_sqs_queue.a', ['delete'], { before: { name: 'q' } })] }
+    );
+    expect(result.drift[0].revertedByPlan).toBe(false);
+    expect(renderMarkdown(result)).toContain('### ⚠️ 1 deleted outside Terraform');
   });
 });
 
@@ -1017,7 +1134,9 @@ describe('reverts-drift label', () => {
       }
     );
     expect(result.findings[0].labels).toEqual(['deploys-code', 'reverts-drift']);
-    expect(renderMarkdown(result)).toContain('labels: deploys-code, reverts-drift');
+    expect(renderMarkdown(result)).toContain(
+      'labels: deploys-code; undoes a change made outside Terraform (a perpetual diff if it recurs)'
+    );
   });
 });
 
@@ -1067,7 +1186,7 @@ describe('verdict and report safety', () => {
   it('summarizes updates, moves, deletions, and background drift in one line', () => {
     const markdown = renderMarkdown(summarizePlan(prodPlan, rules));
     expect(markdown).toContain(
-      '2 updates · 2 moved · 1 imported · 1 tags only · 1 deleted outside Terraform · 1 drifted resource used by this plan · 2 background drift ignored'
+      '2 updates · 2 moved · 1 imported · 1 tags only · 1 deleted outside Terraform · 2 background drift ignored'
     );
   });
 
