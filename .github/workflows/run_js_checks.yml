@@ -113,8 +113,7 @@ jobs:
 
           install_nested() {
             local directory=$1
-            cd "./$directory"
-            npm ci --ignore-scripts
+            cd "./$directory" && npm ci --ignore-scripts
           }
 
           for dir in "${lock_dirs[@]}"; do

@@ -119,6 +119,34 @@ describe('run_js_checks nested package install', () => {
     ]);
   });
 
+  test('fails instead of installing at the root when a listed directory is gone', () => {
+    const { createRepository, extractRunScript, runScript } = require('./workflow-test-helpers');
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-npm-'));
+    fs.writeFileSync(path.join(bin, 'npm'), '#!/bin/bash\necho "ran:$PWD"\n', { mode: 0o755 });
+    const repository = createRepository({
+      'package.json': '{}',
+      'lambdas/a/package.json': '{}',
+      'lambdas/a/package-lock.json': '{}',
+    });
+    fs.rmSync(path.join(repository, 'lambdas'), { recursive: true });
+    try {
+      const result = runScript(
+        extractRunScript(workflowFile, 'checks', 'Install nested packages'),
+        {
+          cwd: repository,
+          env: { PATH: `${bin}:${process.env.PATH}` },
+        }
+      );
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('::error::Installing lambdas/a failed');
+      expect(result.stdout).not.toContain('ran:');
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+      fs.rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test('fails when a nested npm ci fails and stops installing', () => {
     const result = install(monorepo, { failIn: 'a' });
 
