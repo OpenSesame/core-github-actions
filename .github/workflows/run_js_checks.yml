@@ -88,7 +88,6 @@ jobs:
             esac
           done < <(git ls-files -z)
 
-          missing=()
           for dir in "${manifest_dirs[@]}"; do
             found=false
             for lock_dir in "${lock_dirs[@]}"; do
@@ -97,15 +96,9 @@ jobs:
               fi
             done
             if [[ "$found" == false ]]; then
-              missing+=("$dir")
+              echo "::warning::Skipping $dir: it has a package.json but no tracked package-lock.json, so npm ci can't install it."
             fi
           done
-          if (( ${#missing[@]} > 0 )); then
-            for dir in "${missing[@]}"; do
-              echo "::error::$dir has a package.json but no tracked package-lock.json, so npm ci can't install it. Commit its lockfile."
-            done
-            exit 1
-          fi
 
           echo "::group::Nested packages: ${#lock_dirs[@]} directories"
           if (( ${#lock_dirs[@]} > 0 )); then

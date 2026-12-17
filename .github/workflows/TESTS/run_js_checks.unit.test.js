@@ -94,14 +94,18 @@ describe('run_js_checks nested package install', () => {
     expect(result.calls).toEqual([]);
   });
 
-  test('fails before installing when a nested package.json has no lockfile', () => {
+  test('warns about and skips a nested package.json without a lockfile, installing the rest', () => {
     const result = install({ ...monorepo, 'tools/c/package.json': '{}' });
 
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(0);
     expect(result.stdout).toContain(
-      '::error::tools/c has a package.json but no tracked package-lock.json'
+      '::warning::Skipping tools/c: it has a package.json but no tracked package-lock.json'
     );
-    expect(result.calls).toEqual([]);
+    expect(result.stdout).toContain('::group::Nested packages: 2 directories');
+    expect(result.calls).toEqual([
+      'a:ci --ignore-scripts:token=test-token',
+      'b:ci --ignore-scripts:token=test-token',
+    ]);
   });
 
   test('fails when a nested npm ci fails and stops installing', () => {

@@ -47,10 +47,10 @@ devDependencies), then runs each script with `npm run`:
 - With `install-nested-packages: true`, it then runs `npm ci --ignore-scripts` in every other directory
   with a tracked `package-lock.json` (ignoring `.core-services`, `node_modules`, `.terraform`, `dist`,
   `build`, `coverage` and `vendor`), using the same token. Use it when ESLint needs the types in
-  sub-packages' `node_modules`. The step lists the directories it found and fails if one has a
-  `package.json` but no tracked lockfile or its `npm ci` fails, which skips the script steps. The Node
-  cache covers every `package-lock.json`. npm workspaces members have no lockfile of their own, so
-  don't use it with them.
+  sub-packages' `node_modules`. The step lists the directories it found, warns about and skips any
+  with a `package.json` but no tracked lockfile (such as vendored code or workspace members), and
+  fails if an `npm ci` fails, which skips the script steps. The Node cache covers every
+  `package-lock.json`.
 - The job fails if any step failed.
 
 ## Inputs
