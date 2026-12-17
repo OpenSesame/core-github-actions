@@ -7,8 +7,10 @@
 // or only attributes the rules call noise, are reported apart so they never look meaningful.
 //
 // The action writes a machine-readable risk file (schema 1) and a markdown summary, and sets
-// outputs. It only ever reads addresses, types, and attribute names from the plan, never attribute
-// values. Addresses and paths can still hold for_each or map keys. It is advisory: a failure is
+// outputs. It reports only addresses, types, and attribute names from the plan, never attribute
+// values: values are compared in memory, for equality and for the AWS account in security and
+// destination attributes, and then dropped. Addresses and paths can still hold for_each or map
+// keys. It is advisory: a failure is
 // reported as risk "unknown" with a warning, and never fails the step.
 //
 // Beyond the tiers, a finding can carry labels (what kind of change it is, such as deploys-code),
@@ -41,23 +43,53 @@ const TYPE_RULE_LISTS = ['noiseAttributesByType', 'destinationAttributesByType']
 const FULL_TABLE_BELOW = 10;
 const ATTRIBUTES_SHOWN = 5;
 const REVERTS_DRIFT = 'reverts-drift';
-const REVERTS_DRIFT_TEXT = 'undoes a change made outside Terraform (a perpetual diff if it recurs)';
+// How the markdown names each action and label. The JSON keeps the raw values.
+const ACTION_LABELS = {
+  create: 'New',
+  update: 'Update in place',
+  delete: 'Destroy',
+  replace: 'Replace',
+  forget: 'Remove from state',
+  other: 'Unrecognized',
+};
+const LABEL_TEXT = {
+  'deploys-code': 'deploys code',
+  [REVERTS_DRIFT]: 'reverts drift',
+  'changes-aws-account': '⚠️ other AWS account',
+};
 const ACCOUNT_IN_ARN = /^arn:[^:]*:[^:]*:[^:]*:(\d{12}):/;
 const ACCOUNT_ID = /^\d{12}$/;
 const KNOWN_ACTIONS = new Set(['create', 'update', 'delete', 'no-op', 'read', 'forget']);
 const COUNT_KEYS = { create: 'create', update: 'update', delete: 'destroy', replace: 'replace' };
 
+// Each Terraform action_reason, as the end of a reason sentence (why) and as a short note for the
+// markdown (tag).
 const ACTION_REASONS = {
-  replace_because_cannot_update: 'the provider cannot update it in place',
-  replace_because_tainted: 'it is tainted',
-  replace_by_request: 'a replace was requested',
-  replace_by_triggers: 'replace_triggered_by fired',
-  delete_because_no_resource_config: 'it was removed from the configuration',
-  delete_because_no_module: 'its module was removed',
-  delete_because_wrong_repetition: 'count or for_each changed',
-  delete_because_count_index: 'its count index was removed',
-  delete_because_each_key: 'its for_each key was removed',
-  delete_because_no_move_target: 'its move target no longer exists',
+  replace_because_cannot_update: {
+    why: 'the provider cannot update it in place',
+    tag: 'cannot update in place',
+  },
+  replace_because_tainted: { why: 'it is tainted', tag: 'tainted' },
+  replace_by_request: { why: 'a replace was requested', tag: 'replace requested' },
+  replace_by_triggers: { why: 'replace_triggered_by fired', tag: 'replace_triggered_by' },
+  delete_because_no_resource_config: {
+    why: 'it was removed from the configuration',
+    tag: 'removed from the configuration',
+  },
+  delete_because_no_module: { why: 'its module was removed', tag: 'module removed' },
+  delete_because_wrong_repetition: {
+    why: 'count or for_each changed',
+    tag: 'count or for_each changed',
+  },
+  delete_because_count_index: {
+    why: 'its count index was removed',
+    tag: 'count index removed',
+  },
+  delete_because_each_key: { why: 'its for_each key was removed', tag: 'for_each key removed' },
+  delete_because_no_move_target: {
+    why: 'its move target no longer exists',
+    tag: 'move target gone',
+  },
 };
 
 const singleLine = text => String(text).replace(/[\r\n]+/g, ' ');
@@ -129,7 +161,7 @@ const mergeRules = (base, extra = {}) => {
   if (extra.classifyValues !== undefined && typeof extra.classifyValues !== 'boolean') {
     throw new Error('Rules "classifyValues" must be true or false');
   }
-  // Opt-in only: a rules file can turn it on, never off.
+  // On by default. Like every rule, a rules file can turn it on but never off.
   merged.classifyValues = base.classifyValues === true || extra.classifyValues === true;
   const maxListed = extra.maxListed ?? base.maxListed;
   if (!Number.isInteger(maxListed) || maxListed < 1) {
@@ -289,43 +321,78 @@ const actionKind = actions => {
 };
 
 const withActionReason = (reason, actionReason) =>
-  ACTION_REASONS[actionReason] ? `${reason} because ${ACTION_REASONS[actionReason]}` : reason;
+  ACTION_REASONS[actionReason] ? `${reason} because ${ACTION_REASONS[actionReason].why}` : reason;
 
+const causeNotes = actionReason =>
+  ACTION_REASONS[actionReason] ? [{ tag: ACTION_REASONS[actionReason].tag }] : [];
+
+// Besides the reason sentences, each assessment returns notes: short tags, each with the
+// attributes it is about, that the markdown shows in place of the sentences.
 const assessDelete = (type, rules, actionReason) => {
-  if (rules.isLowRisk(type)) return { tier: 'low', reasons: ['Destroys a low-risk resource'] };
-  const reason = rules.isStateful(type)
+  if (rules.isLowRisk(type)) {
+    return {
+      tier: 'low',
+      reasons: ['Destroys a low-risk resource'],
+      notes: [{ tag: 'low-risk type' }],
+    };
+  }
+  const stateful = rules.isStateful(type);
+  const reason = stateful
     ? 'Destroys a stateful resource and its data'
     : 'Destroys the resource without recreating it';
-  return { tier: 'high', reasons: [withActionReason(reason, actionReason)] };
+  return {
+    tier: 'high',
+    reasons: [withActionReason(reason, actionReason)],
+    notes: [
+      ...(stateful ? [{ tag: 'stateful: its data is lost' }] : []),
+      ...causeNotes(actionReason),
+    ],
+  };
 };
 
 const assessReplace = (type, rules, actionReason) => {
-  if (rules.isLowRisk(type)) return { tier: 'low', reasons: ['Replaces a low-risk resource'] };
+  if (rules.isLowRisk(type)) {
+    return {
+      tier: 'low',
+      reasons: ['Replaces a low-risk resource'],
+      notes: [{ tag: 'low-risk type' }],
+    };
+  }
   if (rules.isStateful(type)) {
     const reason = 'Replaces a stateful resource, so its data may be lost';
-    return { tier: 'high', reasons: [withActionReason(reason, actionReason)] };
+    return {
+      tier: 'high',
+      reasons: [withActionReason(reason, actionReason)],
+      notes: [{ tag: 'stateful: its data may be lost' }, ...causeNotes(actionReason)],
+    };
   }
   return {
     tier: 'medium',
     reasons: [withActionReason('Destroys and recreates the resource', actionReason)],
+    notes: causeNotes(actionReason),
   };
 };
 
 const assessUpdate = (type, meaningful, rules) => {
   const reasons = [];
+  const notes = [];
   const sensitive = meaningful.filter(({ path }) => rules.isSensitiveAttribute(path));
   if (sensitive.length > 0) {
     const names = sensitive.map(({ path }) => path).join(', ');
     reasons.push(`Changes a security-relevant attribute: ${names}`);
+    notes.push({ tag: 'security', attributes: sensitive.map(displayAttribute) });
   }
-  if (meaningful.some(({ path }) => rules.isDestination(type, path))) {
+  const destinations = meaningful.filter(({ path }) => rules.isDestination(type, path));
+  if (destinations.length > 0) {
     reasons.push('Changes where data is sent');
+    notes.push({ tag: 'destination', attributes: destinations.map(displayAttribute) });
   }
   if (reasons.length === 0 && rules.isAccessControl(type)) {
     reasons.push('Changes an access control resource');
+    notes.push({ tag: 'access control' });
   }
-  if (reasons.length > 0) return { tier: 'medium', reasons };
-  return { tier: 'low', reasons: ['Changes the resource in place'] };
+  if (reasons.length > 0) return { tier: 'medium', reasons, notes };
+  return { tier: 'low', reasons: ['Changes the resource in place'], notes };
 };
 
 const assess = (kind, type, meaningful, rules, actionReason) => {
@@ -337,11 +404,19 @@ const assess = (kind, type, meaningful, rules, actionReason) => {
     case 'update':
       return assessUpdate(type, meaningful, rules);
     case 'create':
-      return { tier: 'low', reasons: ['Creates a new resource'] };
+      return { tier: 'low', reasons: ['Creates a new resource'], notes: [] };
     case 'forget':
-      return { tier: 'low', reasons: ['Removes the resource from state without destroying it'] };
+      return {
+        tier: 'low',
+        reasons: ['Removes the resource from state without destroying it'],
+        notes: [],
+      };
     default:
-      return { tier: 'medium', reasons: ['Has an action this summary does not recognize'] };
+      return {
+        tier: 'medium',
+        reasons: ['Has an action this summary does not recognize'],
+        notes: [{ tag: 'unrecognized action' }],
+      };
   }
 };
 
@@ -416,7 +491,9 @@ const classifyResource = (resourceChange, rules, { drift = false } = {}) => {
 
   // Terraform puts action_reason beside change in the resource change, not inside it.
   const actionReason = resourceChange.action_reason ?? null;
-  const { tier, reasons } = assess(kind, type, groups.meaningful, rules, actionReason);
+  const { tier, reasons, notes } = assess(kind, type, groups.meaningful, rules, actionReason);
+  const replacePaths = replacePathNames(change);
+  if (replacePaths.length > 0) notes.push({ tag: 'forced by', attributes: replacePaths });
   return {
     address,
     type,
@@ -424,10 +501,11 @@ const classifyResource = (resourceChange, rules, { drift = false } = {}) => {
     action: kind,
     tier,
     reasons,
+    notes,
     attributes: groups.meaningful.map(displayAttribute),
     paths: groups.meaningful.map(({ path }) => path),
     labels: diffed ? changeLabels(change, type, groups.meaningful, rules) : [],
-    replacePaths: replacePathNames(change),
+    replacePaths,
     actionReason,
     noise: groups.noise,
   };
@@ -457,6 +535,7 @@ const toFinding = ({
   action,
   tier,
   reasons,
+  notes,
   attributes,
   replacePaths,
   actionReason,
@@ -467,6 +546,7 @@ const toFinding = ({
   action,
   tier,
   reasons,
+  notes,
   attributes,
   replacePaths,
   actionReason,
@@ -701,6 +781,7 @@ const failureResult = (message, title = '') => ({
 const markdownText = text => singleLine(text).replaceAll('`', "'");
 const code = text => `\`${markdownText(text)}\``;
 const tableCell = text => markdownText(text).replaceAll('|', String.raw`\|`);
+const cellCode = text => `\`${tableCell(text)}\``;
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
@@ -741,23 +822,28 @@ const detailsBlock = (summary, lines, { open = false } = {}) => [
   '',
 ];
 
-// reverts-drift is spelled out, since the drift it undoes is not listed again.
-const labelParts = (labels = [], prefix = '') => {
-  const others = labels.filter(label => label !== REVERTS_DRIFT);
-  return [
-    ...(others.length > 0 ? [`${prefix}${others.join(', ')}`] : []),
-    ...(labels.includes(REVERTS_DRIFT) ? [REVERTS_DRIFT_TEXT] : []),
-  ];
+const actionLabel = action => ACTION_LABELS[action] ?? action;
+
+// Names attributes in code, the first few only.
+const attributeNames = (attributes, asCode) => {
+  const extra = attributes.length - ATTRIBUTES_SHOWN;
+  const shown = attributes.slice(0, ATTRIBUTES_SHOWN).map(asCode).join(', ');
+  return extra > 0 ? `${shown}, +${extra} more` : shown;
 };
 
-const findingWhy = finding => {
-  const parts = [...finding.reasons];
-  if (finding.replacePaths.length > 0) parts.push(`forced by ${finding.replacePaths.join(', ')}`);
-  if (finding.attributes.length > 0) {
-    parts.push(`changes ${finding.attributes.slice(0, ATTRIBUTES_SHOWN).join(', ')}`);
+// The Change column: one part per note, then the changed attributes no note names, then the
+// labels. Each part is short, so the table stays narrow.
+const changeParts = ({ notes = [], attributes = [], labels = [] }, { asCode, asText }) => {
+  const named = new Set(notes.flatMap(note => note.attributes ?? []));
+  const rest = attributes.filter(attribute => !named.has(attribute));
+  const parts = notes.map(({ tag, attributes: about = [] }) =>
+    about.length > 0 ? `${asText(tag)}: ${attributeNames(about, asCode)}` : asText(tag)
+  );
+  if (rest.length > 0) parts.push(attributeNames(rest, asCode));
+  if (labels.length > 0) {
+    parts.push(labels.map(label => asText(LABEL_TEXT[label] ?? label)).join(' · '));
   }
-  parts.push(...labelParts(finding.labels, 'labels: '));
-  return parts.join('; ');
+  return parts;
 };
 
 const attributeList = attributes => {
@@ -768,11 +854,10 @@ const attributeList = attributes => {
   return ` (${markdownText(shown)}${more})`;
 };
 
-const lowerLine = ({ address, action, attributes, labels = [] }) => {
-  const labelText = labelParts(labels)
-    .map(part => ` · ${part}`)
-    .join('');
-  return `- ${code(address)}: ${action}${attributeList(attributes)}${labelText}`;
+const lowerLine = finding => {
+  const parts = changeParts(finding, { asCode: code, asText: markdownText });
+  const change = parts.map(part => ` · ${part}`).join('');
+  return `- ${code(finding.address)}: ${actionLabel(finding.action)}${change}`;
 };
 
 // Splits an address at the dots between its steps. A dot inside a quoted for_each key, such as
@@ -809,18 +894,21 @@ const addressLines = address => {
 
 const addressCell = address =>
   addressLines(address)
-    .map(line => `\`${tableCell(line)}\``)
+    .map(line => cellCode(line))
     .join('<br>');
+
+const changeCell = finding =>
+  changeParts(finding, { asCode: cellCode, asText: tableCell }).join('<br>');
 
 const findingsTable = (findings, limit) => {
   const rows = findings
     .slice(0, limit)
     .map(
       finding =>
-        `| ${RISK_ICONS[finding.tier]} ${finding.tier} | ${addressCell(finding.address)} | ${finding.action} | ${tableCell(findingWhy(finding))} |`
+        `| ${RISK_ICONS[finding.tier]} ${finding.tier} | ${actionLabel(finding.action)} | ${addressCell(finding.address)} | ${changeCell(finding)} |`
     );
-  if (findings.length > limit) rows.push(`| | …and ${findings.length - limit} more | | |`);
-  return ['| Risk | Resource | Action | Why |', '| --- | --- | --- | --- |', ...rows, ''];
+  if (findings.length > limit) rows.push(`| | | …and ${findings.length - limit} more | |`);
+  return ['| Risk | Action | Resource | Change |', '| --- | --- | --- | --- |', ...rows, ''];
 };
 
 const renderMovesAndImports = (result, maxListed) => [

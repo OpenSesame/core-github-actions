@@ -147,5 +147,5 @@
       "redshift_configuration.s3_backup_configuration.bucket_arn"
     ]
   },
-  "classifyValues": false
+  "classifyValues": true
 }

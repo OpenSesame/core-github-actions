@@ -7,13 +7,19 @@ All notable changes to the `summarize-tf-plan` action are documented in this fil
 ### Changed
 
 - Drift that the plan changes back is no longer listed a second time. It is reported once, on the
-  `reverts-drift` finding, which the markdown now spells out ("undoes a change made outside
-  Terraform"). Such drift no longer counts as used by the plan or as background drift.
+  `reverts-drift` finding. Such drift no longer counts as used by the plan or as background drift.
+- The findings table has the columns Risk, Action (New, Update in place, Destroy, Replace), Resource,
+  and Change. Change replaces the Why sentences with short notes, such as `security: principal`,
+  `forced by: ami`, or `reverts drift`, and names each changed attribute once.
 - The findings table shows each address on several lines: the resource (`type.name`) first, then
   each module it sits in, innermost first. The JSON keeps the full address.
+- `classifyValues` is on by default, so a security or destination attribute that moves to another
+  AWS account is labeled `changes-aws-account` without a rules file. No account ID is reported.
 
 ### Added
 
+- Each finding gains `notes`, the short tags the Change column shows, each with the attributes it
+  is about. `reasons` keeps the same as sentences.
 - Each `drift` entry gains `revertedByPlan`, and `counts` gains `driftReverted`.
 
 ## 1.1.0

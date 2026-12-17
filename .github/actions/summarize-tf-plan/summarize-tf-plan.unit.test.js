@@ -436,7 +436,9 @@ describe('renderMarkdown', () => {
     );
     expect(markdown.startsWith('## 🔴 Terraform plan risk: HIGH · dev')).toBe(true);
     expect(markdown).toContain('1 destroy · 1 tags only');
-    expect(markdown).toContain('| 🔴 high | `aws_db_instance.main` | delete |');
+    expect(markdown).toContain(
+      '| 🔴 high | Destroy | `aws_db_instance.main` | stateful: its data is lost |'
+    );
     expect(markdown).toContain('1 resource with tag changes only');
   });
 
@@ -455,7 +457,7 @@ describe('renderMarkdown', () => {
 
   it('escapes pipes and backticks in addresses and reasons', () => {
     const markdown = renderMarkdown(summarize([resource('aws_instance.a["x|y`z"]', ['delete'])]));
-    expect(markdown).toContain('| `aws_instance.a["x\\|y\'z"]` | delete |');
+    expect(markdown).toContain('| Destroy | `aws_instance.a["x\\|y\'z"]` |');
   });
 
   it('keeps every findings table row at four cells when an address holds a pipe', () => {
@@ -666,15 +668,15 @@ describe('low-tier detail and labels', () => {
     );
     const markdown = renderMarkdown(summarize(many));
     expect(markdown).toContain(
-      '- `aws_lambda_function.f0`: update (source_code_hash) · deploys-code'
+      '- `aws_lambda_function.f0`: Update in place · `source_code_hash` · deploys code'
     );
     expect(markdown).toContain('<summary>10 lower-risk changes</summary>');
   });
 
   it('shows every tier in one table when there are few findings', () => {
     const markdown = renderMarkdown(summarize([lambdaUpdate({ a: 1 }, { a: 2 })]));
-    expect(markdown).toContain('| Risk | Resource | Action | Why |');
-    expect(markdown).toContain('| 🟢 low | `aws_lambda_function.a` | update |');
+    expect(markdown).toContain('| Risk | Action | Resource | Change |');
+    expect(markdown).toContain('| 🟢 low | Update in place | `aws_lambda_function.a` | `a` |');
     expect(markdown).not.toContain('lower-risk change');
   });
 
@@ -902,6 +904,71 @@ describe('resource column', () => {
   });
 });
 
+describe('change column', () => {
+  const cell = (resourceChange, extra) =>
+    renderMarkdown(summarize([resourceChange], extra))
+      .split('\n')
+      .find(line => line.startsWith('| 🔴') || line.startsWith('| 🟠') || line.startsWith('| 🟢'));
+
+  it('names each attribute once, under the rule that flagged it', () => {
+    const row = cell(
+      resource('aws_cloudwatch_event_permission.a', ['update'], {
+        before: { principal: '111111111111', statement_id: 'a' },
+        after: { principal: '222222222222', statement_id: 'b' },
+      })
+    );
+    expect(row).toContain(
+      '| 🟠 medium | Update in place | `aws_cloudwatch_event_permission.a` | security: `principal`<br>`statement_id`<br>⚠️ other AWS account |'
+    );
+    expect(row).not.toContain('Changes');
+  });
+
+  it('shows a destination change and its account switch', () => {
+    const row = cell(
+      resource('aws_cloudwatch_event_target.a', ['update'], {
+        before: { arn: 'arn:aws:events:us-west-1:111111111111:event-bus/default' },
+        after: { arn: 'arn:aws:events:us-west-1:222222222222:event-bus/default' },
+      })
+    );
+    expect(row).toContain('| destination: `arn`<br>⚠️ other AWS account |');
+    expect(row).not.toMatch(/\d{12}/);
+  });
+
+  it('says what forced a replace and why a resource is destroyed', () => {
+    expect(
+      cell(
+        resource('aws_instance.a', ['delete', 'create'], {
+          before: { ami: 'a' },
+          after: { ami: 'b' },
+          replace_paths: [['ami']],
+          action_reason: 'replace_because_cannot_update',
+        })
+      )
+    ).toContain('| Replace | `aws_instance.a` | cannot update in place<br>forced by: `ami` |');
+    expect(
+      cell(
+        resource('aws_instance.b', ['delete'], {
+          action_reason: 'delete_because_no_resource_config',
+        })
+      )
+    ).toContain('| Destroy | `aws_instance.b` | removed from the configuration |');
+  });
+
+  it('names a new resource with an empty change', () => {
+    expect(cell(resource('aws_instance.a', ['create'], { before: null, after: {} }))).toContain(
+      '| 🟢 low | New | `aws_instance.a` |  |'
+    );
+  });
+
+  it('keeps the reason sentences and notes in the JSON', () => {
+    const [finding] = summarize([
+      resource('aws_sns_topic.a', ['update'], { before: { policy: 'a' }, after: { policy: 'b' } }),
+    ]).findings;
+    expect(finding.reasons).toEqual(['Changes a security-relevant attribute: policy']);
+    expect(finding.notes).toEqual([{ tag: 'security', attributes: ['policy'] }]);
+  });
+});
+
 describe('drift the plan reverts', () => {
   // The dev salesforce-order-automation case: AWS drops filter_pattern, and the plan sets it again.
   const filter = (address, before, after) =>
@@ -937,7 +1004,7 @@ describe('drift the plan reverts', () => {
     expect(markdown).not.toContain('outside Terraform that this plan');
     expect(markdown).not.toContain('background drift');
     expect(markdown).not.toContain('reverts-drift');
-    expect(markdown.match(/undoes a change made outside Terraform/g)).toHaveLength(2);
+    expect(markdown.match(/\| `filter_pattern`<br>reverts drift \|/g)).toHaveLength(2);
   });
 
   it('keeps drift listed when the plan changes back only some of its attributes', () => {
@@ -1135,7 +1202,7 @@ describe('reverts-drift label', () => {
     );
     expect(result.findings[0].labels).toEqual(['deploys-code', 'reverts-drift']);
     expect(renderMarkdown(result)).toContain(
-      'labels: deploys-code; undoes a change made outside Terraform (a perpetual diff if it recurs)'
+      '| `source_code_hash`<br>deploys code · reverts drift |'
     );
   });
 });
@@ -1143,9 +1210,10 @@ describe('reverts-drift label', () => {
 describe('account change classification', () => {
   const custom = compileRules(mergeRules(loadRules(), { classifyValues: true }));
 
-  it('is off by default', () => {
-    expect(loadRules().classifyValues).toBe(false);
-    expect(summarizePlan(stagePlan, rules).findings[0].labels).toEqual([]);
+  it('is on by default, and a rules file cannot turn it off', () => {
+    expect(loadRules().classifyValues).toBe(true);
+    expect(mergeRules(loadRules(), { classifyValues: false }).classifyValues).toBe(true);
+    expect(summarizePlan(stagePlan, rules).findings[0].labels).toEqual(['changes-aws-account']);
   });
 
   it('labels a changed account without emitting any account id', () => {

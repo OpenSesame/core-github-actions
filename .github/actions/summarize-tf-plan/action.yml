@@ -8,7 +8,7 @@ inputs:
   plan-json:
     description: >-
       Path to the plan as JSON, from terraform show -json. The file can hold secret values, so
-      this action reads only addresses, types, and attribute names from it.
+      this action reports only addresses, types, and attribute names from it, never values.
     required: true
   rules-file:
     description: >-

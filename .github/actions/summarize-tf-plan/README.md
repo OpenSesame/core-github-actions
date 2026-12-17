@@ -79,7 +79,7 @@ A finding's `labels` say what kind of change it is. They never change the tier.
 | --------------------- | --------------------------------------------------------------------------------------------- |
 | `deploys-code`        | A `codeDeployAttributes` attribute changed, so the update redeploys code.                     |
 | `reverts-drift`       | The plan updates an attribute that also drifted: an undone manual change or a perpetual diff. |
-| `changes-aws-account` | Opt-in `classifyValues`: the AWS account in a security or destination attribute changed.      |
+| `changes-aws-account` | `classifyValues`: the AWS account in a security or destination attribute changed.             |
 
 ### Drift
 
@@ -94,11 +94,10 @@ on the plan's `reverts-drift` finding.
 
 ### `classifyValues`
 
-Off by default. A rules file can turn it on but never off. The action then compares the AWS
-account IDs inside the old and new value of a security or destination attribute and adds the
+On by default, and, like every rule, a rules file cannot turn it off. The action compares the
+AWS account IDs inside the old and new value of a security or destination attribute and adds the
 `changes-aws-account` label when one differs. The IDs are compared in memory and dropped: no
-report holds a value or an account ID. It is opt-in because it is the only place the action
-reads attribute values for more than equality.
+report holds a value or an account ID.
 
 ### `tfplan-risk.json` (schema 1)
 
@@ -131,6 +130,7 @@ reads attribute values for more than equality.
       "action": "delete",
       "tier": "high",
       "reasons": ["Destroys a stateful resource and its data"],
+      "notes": [{ "tag": "stateful: its data is lost" }],
       "attributes": [],
       "replacePaths": [],
       "actionReason": null,
@@ -156,6 +156,7 @@ reads attribute values for more than equality.
 }
 ```
 
+`notes` are the short tags the markdown's Change column shows; `reasons` say the same as sentences.
 The schema only gains fields within a major version, so a gate can rely on the ones above.
 
 ## Rules
@@ -175,7 +176,7 @@ resources. A `rules-file` adds to each list:
 | `codeDeployAttributes`        | Attributes whose change labels a finding `deploys-code`, at any depth.                                                            |
 | `driftNoiseAttributes`        | Attributes ignored in drift only, by default `region` and the AWS provider 6.x additions.                                         |
 | `destinationAttributesByType` | Attributes, keyed by type, that set where data is sent. Updating one is medium risk.                                              |
-| `classifyValues`              | `true` turns on the `changes-aws-account` label. See above.                                                                       |
+| `classifyValues`              | On by default: the `changes-aws-account` label. See above.                                                                        |
 | `maxListed`                   | How many items each list in the markdown shows before "…and N more".                                                              |
 
 Access control types are listed by name. Wildcards such as `*_policy` and `*_permission` are not
