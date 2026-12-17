@@ -440,7 +440,7 @@ describe('renderMarkdown', () => {
     expect(markdown).toContain(
       '| 🔴 high | Destroy | `aws_db_instance.main` | stateful: its data is lost |'
     );
-    expect(markdown).toContain('1 resource with tag changes only');
+    expect(markdown).not.toContain('aws_s3_bucket.logs');
   });
 
   it('says so when nothing changed', () => {
@@ -912,11 +912,31 @@ describe('drift', () => {
     expect(result.counts.driftNoise).toBe(1);
   });
 
-  it('lists background drift separately and counts ignored noise in the verdict', () => {
+  it('leaves background drift out of the markdown and keeps it in the JSON', () => {
     const markdown = renderMarkdown(drifted);
-    expect(markdown).toContain('2 other changes outside Terraform that this plan does not use');
-    expect(markdown).toContain('2 background drift ignored');
+    expect(drifted.counts).toMatchObject({ driftBackground: 1, driftNoise: 1 });
+    expect(drifted.drift.some(({ address }) => address === 'aws_lambda_function.worker')).toBe(
+      true
+    );
+    expect(markdown).not.toContain('background drift');
+    expect(markdown).not.toContain('does not use');
+    expect(markdown).not.toContain('`aws_lambda_function.worker`: update (description)');
     expect(markdown).not.toContain('region');
+  });
+
+  it('ignores drift on files local to the machine running the plan', () => {
+    const result = summarize(
+      [resource('local_file.archive', ['create'], { before: null, after: { a: 1 } })],
+      {
+        resource_drift: [
+          resource('local_file.archive', ['delete'], { before: { a: 1 } }),
+          resource('local_sensitive_file.key', ['delete'], { before: { a: 1 } }),
+        ],
+      }
+    );
+    expect(result.drift).toEqual([]);
+    expect(result.counts).toMatchObject({ driftDeleted: 0, driftNoise: 2 });
+    expect(renderMarkdown(result)).not.toContain('deleted outside Terraform');
   });
 
   it('lists drift this plan uses, open, when the plan does not revert it', () => {
@@ -1095,7 +1115,19 @@ describe('drift the plan reverts', () => {
     expect(result.findings[0].labels).toEqual(['reverts-drift']);
     expect(result.drift[0].revertedByPlan).toBe(false);
     expect(result.counts.driftBackground).toBe(1);
-    expect(renderMarkdown(result)).toContain('`aws_instance.a`: update (ami, instance_type)');
+    const listed = summarize(
+      [resource('aws_instance.a', ['update'], { before: { ami: 'b' }, after: { ami: 'a' } })],
+      {
+        relevant_attributes: [{ resource: 'aws_instance.a', attribute: ['instance_type'] }],
+        resource_drift: result.drift.map(() =>
+          resource('aws_instance.a', ['update'], {
+            before: { ami: 'a', instance_type: 'a' },
+            after: { ami: 'b', instance_type: 'b' },
+          })
+        ),
+      }
+    );
+    expect(renderMarkdown(listed)).toContain('`aws_instance.a`: update (ami, instance_type)');
   });
 
   it('never folds a deletion outside Terraform into a finding', () => {
@@ -1326,7 +1358,7 @@ describe('verdict and report safety', () => {
   it('summarizes updates, moves, deletions, and background drift in one line', () => {
     const markdown = renderMarkdown(summarizePlan(prodPlan, rules));
     expect(markdown).toContain(
-      '2 updates · 2 moved · 1 imported · 1 tags only · 1 deleted outside Terraform, not recreated · 2 background drift ignored'
+      '2 updates · 2 moved · 1 imported · 1 tags only · 1 deleted outside Terraform, not recreated'
     );
   });
 

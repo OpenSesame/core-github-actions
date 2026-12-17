@@ -18,6 +18,11 @@ All notable changes to the `summarize-tf-plan` action are documented in this fil
   counted as "deleted outside Terraform, not recreated".
 - Drift ignores `attachment_count`, and `policy_scope`, `resource_arn`, and `revision_id` on
   `aws_cloudwatch_log_resource_policy`, which the AWS provider 6.x adds.
+- The markdown no longer lists tag-only or noise-only resources: the verdict counts them. It also
+  leaves out background drift, which Terraform's own plan output hides too, and its count. The JSON
+  keeps all of them.
+- Drift on `local_file` and `local_sensitive_file` is ignored: these files live on the machine that
+  runs the plan, so on a fresh CI runner they always look deleted.
 - `classifyValues` is on by default, so a security or destination attribute that moves to another
   AWS account is labeled `changes-aws-account` without a rules file. No account ID is reported.
 
@@ -28,6 +33,7 @@ All notable changes to the `summarize-tf-plan` action are documented in this fil
 - Each `drift` entry gains `revertedByPlan` and `recreatedByPlan`, and `counts` gains
   `driftReverted` and `driftDeletedNotRecreated`.
 - `driftNoiseAttributesByType`: drift noise attributes for one type, keyed by type.
+- `driftIgnoredTypes`: types whose drift is ignored.
 
 ## 1.1.0
 

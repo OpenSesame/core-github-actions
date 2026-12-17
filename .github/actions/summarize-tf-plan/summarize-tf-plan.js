@@ -36,6 +36,7 @@ const RULE_LISTS = [
   'sensitiveAttributes',
   'codeDeployAttributes',
   'driftNoiseAttributes',
+  'driftIgnoredTypes',
 ];
 const TYPE_RULE_LISTS = [
   'noiseAttributesByType',
@@ -203,6 +204,7 @@ const compileRules = rules => {
   const isStateful = matcher(rules.statefulTypes);
   const isAccessControl = matcher(rules.accessControlTypes);
   const isListedLowRisk = matcher(rules.lowRiskTypes);
+  const isDriftIgnoredType = matcher(rules.driftIgnoredTypes);
   return {
     isTag: pathMatcher(rules.tagAttributes),
     isStateful,
@@ -214,6 +216,7 @@ const compileRules = rules => {
     isNoise: (type, path) =>
       globalNoise(path) ||
       noiseByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
+    isDriftIgnoredType,
     isDriftNoise: (type, path) =>
       driftNoise(path) ||
       driftNoiseByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
@@ -648,6 +651,12 @@ const summarizeDrift = (plan, rules) => {
   const drift = [];
   let ignored = 0;
   for (const item of plan.resource_drift ?? []) {
+    // A file the plan writes lives on the machine running it, so on a fresh CI runner it always
+    // looks deleted. Its drift says nothing about the infrastructure.
+    if (rules.isDriftIgnoredType(item.type)) {
+      ignored += 1;
+      continue;
+    }
     const entry = classifyResource(item, rules, { drift: true });
     if (entry === null) continue;
     if (entry.category !== 'finding') {
@@ -815,7 +824,6 @@ const cellCode = text => `\`${tableCell(text)}\``;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 const verdict = ({ counts }) => {
-  const backgroundDrift = counts.driftBackground + counts.driftNoise;
   // driftDeletedNotRecreated is absent from results written before it existed.
   const deletedRecreated = counts.driftDeleted - (counts.driftDeletedNotRecreated ?? 0);
   const parts = [
@@ -834,7 +842,6 @@ const verdict = ({ counts }) => {
       `${counts.driftDeletedNotRecreated} deleted outside Terraform, not recreated`,
     counts.driftRelevant > 0 &&
       `${plural(counts.driftRelevant, 'drifted resource')} used by this plan`,
-    backgroundDrift > 0 && `${backgroundDrift} background drift ignored`,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : 'No changes.';
 };
@@ -967,8 +974,9 @@ const driftLine = ({ address, action, attributes }) =>
   `- ${code(address)}: ${action}${attributeList(attributes)}`;
 
 // Drift is what changed outside Terraform. A deletion is shown on its own and open, since the
-// resource is gone from the provider. The rest is split by relevant_attributes into what this
-// plan uses and background that it does not. Drift the plan reverts is left to its finding.
+// resource is gone from the provider. Of the rest, only drift this plan uses is listed: like
+// Terraform's own plan output, the markdown leaves out background drift, which stays in the JSON.
+// Drift the plan reverts is left to its finding.
 const renderDrift = (result, maxListed) => {
   const drift = result.drift ?? [];
   const deleted = drift.filter(
@@ -981,7 +989,6 @@ const renderDrift = (result, maxListed) => {
     ({ action, revertedByPlan }) => action !== 'delete' && !revertedByPlan
   );
   const relevant = others.filter(({ affectsPlan }) => affectsPlan);
-  const background = others.filter(({ affectsPlan }) => !affectsPlan);
   const lines = [];
   if (deleted.length > 0) {
     lines.push(
@@ -1019,18 +1026,6 @@ const renderDrift = (result, maxListed) => {
       )
     );
   }
-  if (background.length > 0 || result.counts.driftNoise > 0) {
-    const ignored = result.counts.driftNoise;
-    const body = listLines(background, maxListed, driftLine);
-    if (ignored > 0)
-      body.push(`- ${plural(ignored, 'resource')} with only tag or noise attributes`);
-    lines.push(
-      ...detailsBlock(
-        `${background.length + ignored} other changes outside Terraform that this plan does not use`,
-        body
-      )
-    );
-  }
   return lines;
 };
 
@@ -1061,23 +1056,6 @@ const renderMarkdown = (result, { maxListed = 50 } = {}) => {
     );
   }
   lines.push(...renderMovesAndImports(result, maxListed));
-  if (result.tagsOnly.length > 0) {
-    lines.push(
-      ...detailsBlock(
-        `${plural(result.tagsOnly.length, 'resource')} with tag changes only`,
-        listLines(result.tagsOnly, maxListed, address => `- ${code(address)}`)
-      )
-    );
-  }
-  if (result.noiseOnly.length > 0) {
-    const noiseLines = listLines(result.noiseOnly, maxListed, address => `- ${code(address)}`);
-    lines.push(
-      ...detailsBlock(
-        `${plural(result.noiseOnly.length, 'resource')} changing only attributes treated as noise`,
-        noiseLines
-      )
-    );
-  }
   if (result.noiseAttributes.length > 0) {
     const noiseLines = listLines(
       result.noiseAttributes,

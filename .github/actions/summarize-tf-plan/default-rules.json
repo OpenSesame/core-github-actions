@@ -125,6 +125,7 @@
     "apply_on_transformed_logs",
     "emit_system_fields"
   ],
+  "driftIgnoredTypes": ["local_file", "local_sensitive_file"],
   "driftNoiseAttributesByType": {
     "aws_cloudwatch_log_resource_policy": ["policy_scope", "resource_arn", "revision_id"]
   },

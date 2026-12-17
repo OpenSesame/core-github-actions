@@ -39,7 +39,7 @@ can read later.
 | `high`   | A destroy that is not part of a replace, or a replace of a stateful resource.                                                                                                                                                                                                        |
 | `medium` | Any other replace, an update to an access control resource, to a security-relevant attribute such as `kms_key_id`, or to a destination attribute such as `aws_cloudwatch_event_target.arn`. A stateful or access control resource deleted outside Terraform that the plan recreates. |
 | `low`    | Creates, other updates, and anything in `lowRiskTypes`. Any other resource deleted outside Terraform that the plan recreates.                                                                                                                                                        |
-| `none`   | No meaningful change. Tags-only, noise-only, moved, and imported resources and background drift are listed, but they do not raise the risk.                                                                                                                                          |
+| `none`   | No meaningful change. Tags-only, noise-only, moved, and imported resources and background drift are reported, but they do not raise the risk.                                                                                                                                        |
 | unknown  | The plan could not be summarized.                                                                                                                                                                                                                                                    |
 
 ## 🔒 Permissions
@@ -85,10 +85,13 @@ A finding's `labels` say what kind of change it is. They never change the tier.
 
 `resource_drift` lists changes made outside Terraform. The action hides tag-only and
 `driftNoiseAttributes` and `driftNoiseAttributesByType` changes, which are mostly provider schema
-additions after an upgrade, and
-counts them in `counts.driftNoise`. With `relevant_attributes` in the plan, each remaining entry
-has `affectsPlan` set when the plan depends on it; without it every entry counts as used by the
-plan. A deletion is listed on its own. When the plan recreates the resource (`recreatedByPlan`), it
+additions after an upgrade, and all drift of `driftIgnoredTypes`, such as `local_file`, which lives
+on the machine that runs the plan. It counts them in `counts.driftNoise`. With
+`relevant_attributes` in the plan, each remaining entry has `affectsPlan` set when the plan
+depends on it; without it every entry counts as used by the plan. Like Terraform's own plan output,
+the markdown lists only drift the plan uses; background drift is in the JSON alone.
+
+A deletion is listed on its own. When the plan recreates the resource (`recreatedByPlan`), it
 raises the risk to medium for a stateful or access control type and to low otherwise. A deletion
 the plan does not recreate, usually because the configuration no longer declares the resource,
 counts in `counts.driftDeletedNotRecreated` and does not raise the risk. Drift whose every
@@ -181,6 +184,7 @@ resources. A `rules-file` adds to each list:
 | `codeDeployAttributes`        | Attributes whose change labels a finding `deploys-code`, at any depth.                                                            |
 | `driftNoiseAttributes`        | Attributes ignored in drift only, by default `region`, `attachment_count`, and the AWS provider 6.x additions.                    |
 | `driftNoiseAttributesByType`  | Attributes ignored in drift only for one type, keyed by type.                                                                     |
+| `driftIgnoredTypes`           | Types whose drift is ignored, by default `local_file` and `local_sensitive_file`.                                                 |
 | `destinationAttributesByType` | Attributes, keyed by type, that set where data is sent. Updating one is medium risk.                                              |
 | `classifyValues`              | On by default: the `changes-aws-account` label. See above.                                                                        |
 | `maxListed`                   | How many items each list in the markdown shows before "…and N more".                                                              |
