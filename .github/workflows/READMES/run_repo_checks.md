@@ -15,7 +15,7 @@ jobs:
     name: Repo Checks
     needs: ci-context
     if: ${{ needs.ci-context.outputs.should-run-ci == 'true' }}
-    uses: OpenSesame/core-github-actions/.github/workflows/run_repo_checks.yml@<released-sha> # workflows/run_repo_checks/1.1.0
+    uses: OpenSesame/core-github-actions/.github/workflows/run_repo_checks.yml@<released-sha> # workflows/run_repo_checks/1.2.0
     permissions:
       contents: read # Required to check out the code to lint, format-check, scan and validate.
     with:
@@ -26,7 +26,7 @@ jobs:
 ```
 
 Add `repo-checks` to `ci-result`'s needs. Replace `<released-sha>` with the full commit SHA of the
-tag: `git rev-list -n1 workflows/run_repo_checks/1.1.0`.
+tag: `git rev-list -n1 workflows/run_repo_checks/1.2.0`.
 
 ## Jobs
 
@@ -117,9 +117,10 @@ several:
 
 ## Inputs
 
-| Input               | Default               | Description                         |
-| ------------------- | --------------------- | ----------------------------------- |
-| `commit-identifier` | Triggering ref or SHA | Commit SHA, tag, or branch to check |
+| Input                     | Default               | Description                                                                                                                                           |
+| ------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commit-identifier`       | Triggering ref or SHA | Commit SHA, tag, or branch to check                                                                                                                   |
+| `install-nested-packages` | `false`               | Passed to the JS job: also run `npm ci` in every other directory with a tracked `package-lock.json`, for repositories with packages in subdirectories |
 
 ## Secrets
 

@@ -2,6 +2,16 @@
 
 All notable changes to the **run_js_checks** reusable workflow are documented in this file.
 
+## 1.1.0
+
+### Added
+
+- An optional `install-nested-packages` input (default `false`). When `true`, after the root
+  `npm ci`, the job runs `npm ci --ignore-scripts` in every other directory with a tracked
+  `package-lock.json`, with the same `ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN`, so ESLint can resolve
+  each package's types. A directory with a `package.json` but no lockfile fails the step. The Node
+  cache then covers every `package-lock.json`.
+
 ## 1.0.2
 
 ### Fixed

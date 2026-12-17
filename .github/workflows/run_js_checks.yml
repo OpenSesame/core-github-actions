@@ -8,6 +8,11 @@ on:
         type: string
         required: false
         default: ''
+      install-nested-packages:
+        description: Also run npm ci in every other directory with a tracked package-lock.json, so ESLint can resolve each package's types; every directory with a package.json needs a lockfile
+        type: boolean
+        required: false
+        default: false
     secrets:
       ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN:
         description: Read-only token for the org's GitHub Packages npm registry, needed when the repository depends on private @opensesame packages
@@ -54,6 +59,7 @@ jobs:
           cache: npm
           registry-url: https://npm.pkg.github.com
           scope: '@opensesame'
+          cache-dependency-path: ${{ inputs.install-nested-packages && '**/package-lock.json' || 'package-lock.json' }}
 
       - name: Install dependencies
         id: install
@@ -61,14 +67,69 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN }}
         run: npm ci --ignore-scripts
 
+      - name: Install nested packages
+        id: install-nested
+        if: ${{ inputs.install-nested-packages && steps.install.outcome == 'success' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN }}
+        run: |
+          excluded='(^|/)(\.core-services|node_modules|\.terraform|dist|build|coverage|vendor)/'
+
+          lock_dirs=()
+          manifest_dirs=()
+          while IFS= read -r -d '' file; do
+            if [[ "$file" =~ $excluded ]]; then
+              continue
+            fi
+            case "$file" in
+              */package-lock.json) lock_dirs+=("${file%/*}") ;;
+              */package.json) manifest_dirs+=("${file%/*}") ;;
+            esac
+          done < <(git ls-files -z)
+
+          missing=()
+          for dir in "${manifest_dirs[@]}"; do
+            found=false
+            for lock_dir in "${lock_dirs[@]}"; do
+              if [[ "$lock_dir" == "$dir" ]]; then
+                found=true
+              fi
+            done
+            if [[ "$found" == false ]]; then
+              missing+=("$dir")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            for dir in "${missing[@]}"; do
+              echo "::error::$dir has a package.json but no tracked package-lock.json, so npm ci can't install it. Commit its lockfile."
+            done
+            exit 1
+          fi
+
+          echo "::group::Nested packages: ${#lock_dirs[@]} directories"
+          if (( ${#lock_dirs[@]} > 0 )); then
+            printf '%s\n' "${lock_dirs[@]}"
+          fi
+          echo "::endgroup::"
+
+          for dir in "${lock_dirs[@]}"; do
+            echo "::group::npm ci in $dir"
+            if ! (cd "$dir" && npm ci --ignore-scripts); then
+              echo "::endgroup::"
+              echo "::error::npm ci failed in $dir"
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+
       - name: Lint
         id: lint
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.install-nested.outcome != 'failure' }}
         run: npm run lint:js
 
       - name: Check formatting
         id: format
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.install-nested.outcome != 'failure' }}
         run: npm run format:prettier
 
       - name: Count baselined issues
