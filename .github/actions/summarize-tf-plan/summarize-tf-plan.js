@@ -37,7 +37,11 @@ const RULE_LISTS = [
   'codeDeployAttributes',
   'driftNoiseAttributes',
 ];
-const TYPE_RULE_LISTS = ['noiseAttributesByType', 'destinationAttributesByType'];
+const TYPE_RULE_LISTS = [
+  'noiseAttributesByType',
+  'destinationAttributesByType',
+  'driftNoiseAttributesByType',
+];
 // Below this many findings the markdown lists every tier in the table instead of collapsing the
 // low ones.
 const FULL_TABLE_BELOW = 10;
@@ -195,6 +199,7 @@ const compileRules = rules => {
   const noiseByType = byType(rules.noiseAttributesByType);
   const destinationByType = byType(rules.destinationAttributesByType);
   const driftNoise = pathMatcher(rules.driftNoiseAttributes);
+  const driftNoiseByType = byType(rules.driftNoiseAttributesByType);
   const isStateful = matcher(rules.statefulTypes);
   const isAccessControl = matcher(rules.accessControlTypes);
   const isListedLowRisk = matcher(rules.lowRiskTypes);
@@ -209,7 +214,9 @@ const compileRules = rules => {
     isNoise: (type, path) =>
       globalNoise(path) ||
       noiseByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
-    isDriftNoise: path => driftNoise(path),
+    isDriftNoise: (type, path) =>
+      driftNoise(path) ||
+      driftNoiseByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
     isCodeDeploy: pathMatcher(rules.codeDeployAttributes, { anyDepth: true }),
     isDestination: (type, path) =>
       destinationByType.some(rule => rule.matchesType(type) && rule.matchesPath(path)),
@@ -306,7 +313,7 @@ const classifyPaths = (changes, type, rules, { drift = false } = {}) => {
   const groups = { tags: [], noise: [], meaningful: [] };
   for (const change of changes) {
     if (rules.isTag(change.path)) groups.tags.push(change.path);
-    else if (rules.isNoise(type, change.path) || (drift && rules.isDriftNoise(change.path))) {
+    else if (rules.isNoise(type, change.path) || (drift && rules.isDriftNoise(type, change.path))) {
       groups.noise.push(change.path);
     } else groups.meaningful.push(change);
   }
@@ -527,6 +534,7 @@ const emptyCounts = () => ({
   driftBackground: 0,
   driftNoise: 0,
   driftReverted: 0,
+  driftDeletedNotRecreated: 0,
 });
 
 const toFinding = ({
@@ -612,15 +620,31 @@ const driftAffectsPlan = (index, { address, paths }) => {
   return paths.some(path => [...relevant].some(used => pathsOverlap(path, used)));
 };
 
-// A resource deleted outside Terraform raises the risk to medium when losing it matters (a
-// stateful or access control resource) and to low otherwise. Other drift never raises it.
-const driftTier = ({ action, type }, rules) => {
-  if (action !== 'delete') return 'none';
+// A resource deleted outside Terraform that the plan recreates raises the risk to medium when
+// losing it matters (a stateful or access control resource) and to low otherwise. A deletion the
+// plan does not recreate, usually because the configuration no longer declares the resource,
+// changes nothing, and neither does other drift.
+const driftTier = ({ action, type }, recreated, rules) => {
+  if (action !== 'delete' || !recreated) return 'none';
   return rules.isStateful(type) || rules.isAccessControl(type) ? 'medium' : 'low';
 };
 
+// The addresses the plan creates, including replaces. Null when the plan has no
+// resource_changes, so every deletion is then treated as recreated.
+const createdAddresses = plan =>
+  Array.isArray(plan.resource_changes)
+    ? new Set(
+        plan.resource_changes
+          .filter(
+            ({ change }) => Array.isArray(change?.actions) && change.actions.includes('create')
+          )
+          .map(({ address }) => address)
+      )
+    : null;
+
 const summarizeDrift = (plan, rules) => {
   const index = relevantIndex(plan);
+  const created = createdAddresses(plan);
   const drift = [];
   let ignored = 0;
   for (const item of plan.resource_drift ?? []) {
@@ -630,14 +654,16 @@ const summarizeDrift = (plan, rules) => {
       ignored += 1;
       continue;
     }
+    const recreated = entry.action === 'delete' && (created === null || created.has(entry.address));
     drift.push({
       address: entry.address,
       type: entry.type,
       action: entry.action,
       attributes: entry.attributes,
       affectsPlan: driftAffectsPlan(index, entry),
-      tier: driftTier(entry, rules),
+      tier: driftTier(entry, recreated, rules),
       revertedByPlan: false,
+      recreatedByPlan: recreated,
       paths: entry.paths,
     });
   }
@@ -741,6 +767,9 @@ const summarizePlan = (plan, rules, { title = '' } = {}) => {
   counts.driftBackground = unexplained.filter(({ affectsPlan }) => !affectsPlan).length;
   counts.driftNoise = ignored;
   counts.driftReverted = drift.filter(({ revertedByPlan }) => revertedByPlan).length;
+  counts.driftDeletedNotRecreated = drift.filter(
+    ({ action, recreatedByPlan }) => action === 'delete' && !recreatedByPlan
+  ).length;
 
   const noiseTally = new Map();
   tallyNoise(entries, noiseTally);
@@ -787,6 +816,8 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 const verdict = ({ counts }) => {
   const backgroundDrift = counts.driftBackground + counts.driftNoise;
+  // driftDeletedNotRecreated is absent from results written before it existed.
+  const deletedRecreated = counts.driftDeleted - (counts.driftDeletedNotRecreated ?? 0);
   const parts = [
     counts.destroy > 0 && `${plural(counts.destroy, 'destroy')}`,
     counts.replace > 0 && `${plural(counts.replace, 'replace')}`,
@@ -798,7 +829,9 @@ const verdict = ({ counts }) => {
     counts.imported > 0 && `${counts.imported} imported`,
     counts.tagsOnly > 0 && `${counts.tagsOnly} tags only`,
     counts.noiseOnly > 0 && `${counts.noiseOnly} noise only`,
-    counts.driftDeleted > 0 && `${counts.driftDeleted} deleted outside Terraform`,
+    deletedRecreated > 0 && `${deletedRecreated} deleted outside Terraform`,
+    counts.driftDeletedNotRecreated > 0 &&
+      `${counts.driftDeletedNotRecreated} deleted outside Terraform, not recreated`,
     counts.driftRelevant > 0 &&
       `${plural(counts.driftRelevant, 'drifted resource')} used by this plan`,
     backgroundDrift > 0 && `${backgroundDrift} background drift ignored`,
@@ -938,7 +971,12 @@ const driftLine = ({ address, action, attributes }) =>
 // plan uses and background that it does not. Drift the plan reverts is left to its finding.
 const renderDrift = (result, maxListed) => {
   const drift = result.drift ?? [];
-  const deleted = drift.filter(({ action }) => action === 'delete');
+  const deleted = drift.filter(
+    ({ action, recreatedByPlan }) => action === 'delete' && recreatedByPlan !== false
+  );
+  const gone = drift.filter(
+    ({ action, recreatedByPlan }) => action === 'delete' && recreatedByPlan === false
+  );
   const others = drift.filter(
     ({ action, revertedByPlan }) => action !== 'delete' && !revertedByPlan
   );
@@ -956,8 +994,20 @@ const renderDrift = (result, maxListed) => {
           `- ${tier === 'medium' ? RISK_ICONS.medium : RISK_ICONS.low} ${code(address)}${tier === 'medium' ? ' (stateful or access control)' : ''}`
       ),
       '',
-      'These no longer exist in the provider, so the plan may recreate them.',
+      'These no longer exist in the provider, and the plan recreates them.',
       ''
+    );
+  }
+  if (gone.length > 0) {
+    lines.push(
+      ...detailsBlock(
+        `${plural(gone.length, 'resource')} deleted outside Terraform that the plan does not recreate`,
+        [
+          ...listLines(gone, maxListed, ({ address }) => `- ${code(address)}`),
+          '',
+          'Usually the configuration no longer declares them, so applying changes nothing.',
+        ]
+      )
     );
   }
   if (relevant.length > 0) {

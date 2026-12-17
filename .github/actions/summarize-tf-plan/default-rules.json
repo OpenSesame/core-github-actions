@@ -118,12 +118,16 @@
   ],
   "driftNoiseAttributes": [
     "region",
+    "attachment_count",
     "deletion_protection_enabled",
     "response_streaming_invoke_arn",
     "source_kms_key_arn",
     "apply_on_transformed_logs",
     "emit_system_fields"
   ],
+  "driftNoiseAttributesByType": {
+    "aws_cloudwatch_log_resource_policy": ["policy_scope", "resource_arn", "revision_id"]
+  },
   "destinationAttributesByType": {
     "aws_cloudwatch_event_target": ["arn"],
     "aws_sns_topic_subscription": ["endpoint"],

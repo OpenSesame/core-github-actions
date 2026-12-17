@@ -34,13 +34,13 @@ can read later.
 
 ### Risk tiers
 
-| Tier     | Meaning                                                                                                                                                                                                                                                              |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `high`   | A destroy that is not part of a replace, or a replace of a stateful resource.                                                                                                                                                                                        |
-| `medium` | Any other replace, an update to an access control resource, to a security-relevant attribute such as `kms_key_id`, or to a destination attribute such as `aws_cloudwatch_event_target.arn`. A resource deleted outside Terraform that is stateful or access control. |
-| `low`    | Creates, other updates, and anything in `lowRiskTypes`. Any other resource deleted outside Terraform.                                                                                                                                                                |
-| `none`   | No meaningful change. Tags-only, noise-only, moved, and imported resources and background drift are listed, but they do not raise the risk.                                                                                                                          |
-| unknown  | The plan could not be summarized.                                                                                                                                                                                                                                    |
+| Tier     | Meaning                                                                                                                                                                                                                                                                              |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `high`   | A destroy that is not part of a replace, or a replace of a stateful resource.                                                                                                                                                                                                        |
+| `medium` | Any other replace, an update to an access control resource, to a security-relevant attribute such as `kms_key_id`, or to a destination attribute such as `aws_cloudwatch_event_target.arn`. A stateful or access control resource deleted outside Terraform that the plan recreates. |
+| `low`    | Creates, other updates, and anything in `lowRiskTypes`. Any other resource deleted outside Terraform that the plan recreates.                                                                                                                                                        |
+| `none`   | No meaningful change. Tags-only, noise-only, moved, and imported resources and background drift are listed, but they do not raise the risk.                                                                                                                                          |
+| unknown  | The plan could not be summarized.                                                                                                                                                                                                                                                    |
 
 ## 🔒 Permissions
 
@@ -84,13 +84,16 @@ A finding's `labels` say what kind of change it is. They never change the tier.
 ### Drift
 
 `resource_drift` lists changes made outside Terraform. The action hides tag-only and
-`driftNoiseAttributes` changes, which are mostly provider schema additions after an upgrade, and
+`driftNoiseAttributes` and `driftNoiseAttributesByType` changes, which are mostly provider schema
+additions after an upgrade, and
 counts them in `counts.driftNoise`. With `relevant_attributes` in the plan, each remaining entry
 has `affectsPlan` set when the plan depends on it; without it every entry counts as used by the
-plan. A deletion is listed on its own, and it raises the risk to medium for a stateful or access
-control type and to low otherwise. Drift whose every attribute the plan changes back has
-`revertedByPlan` set and counts in `counts.driftReverted` instead: the markdown reports it once,
-on the plan's `reverts-drift` finding.
+plan. A deletion is listed on its own. When the plan recreates the resource (`recreatedByPlan`), it
+raises the risk to medium for a stateful or access control type and to low otherwise. A deletion
+the plan does not recreate, usually because the configuration no longer declares the resource,
+counts in `counts.driftDeletedNotRecreated` and does not raise the risk. Drift whose every
+attribute the plan changes back has `revertedByPlan` set and counts in `counts.driftReverted`
+instead: the markdown reports it once, on the plan's `reverts-drift` finding.
 
 ### `classifyValues`
 
@@ -121,7 +124,8 @@ report holds a value or an account ID.
     "driftRelevant": 0,
     "driftBackground": 1,
     "driftNoise": 5,
-    "driftReverted": 0
+    "driftReverted": 0,
+    "driftDeletedNotRecreated": 0
   },
   "findings": [
     {
@@ -150,7 +154,8 @@ report holds a value or an account ID.
       "attributes": ["description"],
       "affectsPlan": false,
       "tier": "none",
-      "revertedByPlan": false
+      "revertedByPlan": false,
+      "recreatedByPlan": false
     }
   ]
 }
@@ -174,7 +179,8 @@ resources. A `rules-file` adds to each list:
 | `noiseAttributes`             | Attributes ignored for every type.                                                                                                |
 | `noiseAttributesByType`       | Attributes ignored for one type, keyed by type.                                                                                   |
 | `codeDeployAttributes`        | Attributes whose change labels a finding `deploys-code`, at any depth.                                                            |
-| `driftNoiseAttributes`        | Attributes ignored in drift only, by default `region` and the AWS provider 6.x additions.                                         |
+| `driftNoiseAttributes`        | Attributes ignored in drift only, by default `region`, `attachment_count`, and the AWS provider 6.x additions.                    |
+| `driftNoiseAttributesByType`  | Attributes ignored in drift only for one type, keyed by type.                                                                     |
 | `destinationAttributesByType` | Attributes, keyed by type, that set where data is sent. Updating one is medium risk.                                              |
 | `classifyValues`              | On by default: the `changes-aws-account` label. See above.                                                                        |
 | `maxListed`                   | How many items each list in the markdown shows before "…and N more".                                                              |

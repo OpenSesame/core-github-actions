@@ -336,6 +336,7 @@ describe('summarizePlan', () => {
         affectsPlan: true,
         tier: 'none',
         revertedByPlan: false,
+        recreatedByPlan: false,
       },
     ]);
     expect(result.counts.driftNoise).toBe(1);
@@ -823,21 +824,92 @@ describe('drift', () => {
     expect(affects(used, parentDrift)).toBe(true);
   });
 
-  it('shows a deletion on its own and raises the risk for stateful and access control types', () => {
-    const attachment = drifted.drift.find(({ action }) => action === 'delete');
-    expect(attachment.tier).toBe('medium');
-    expect(drifted.risk).toBe('medium');
-    const markdown = renderMarkdown(drifted);
+  const deletedOutside = (address, resourceChanges = []) =>
+    summarize(resourceChanges, {
+      resource_drift: [resource(address, ['delete'], { before: { name: 'a' } })],
+    });
+  const recreate = address => resource(address, ['create'], { before: null, after: { name: 'a' } });
+
+  it('shows a deletion the plan recreates on its own and raises the risk for access control', () => {
+    const address = 'aws_iam_role_policy_attachment.a';
+    const result = deletedOutside(address, [recreate(address)]);
+    expect(result.drift[0]).toMatchObject({ tier: 'medium', recreatedByPlan: true });
+    expect(result.risk).toBe('medium');
+    const markdown = renderMarkdown(result);
     expect(markdown).toContain('### ⚠️ 1 deleted outside Terraform');
-    expect(markdown).toContain('`aws_iam_role_policy_attachment.worker_logs`');
-    expect(markdown).toContain('1 deleted outside Terraform ·');
+    expect(markdown).toContain('the plan recreates them');
+    expect(markdown).toContain('1 create · 1 deleted outside Terraform');
   });
 
-  it('keeps a deletion of an ordinary resource at low risk', () => {
+  it('keeps a recreated deletion of an ordinary resource at low risk', () => {
+    expect(deletedOutside('aws_instance.a', [recreate('aws_instance.a')]).risk).toBe('low');
+  });
+
+  it('does not raise the risk for a deletion the plan does not recreate', () => {
+    const attachment = drifted.drift.find(({ action }) => action === 'delete');
+    expect(attachment).toMatchObject({ tier: 'none', recreatedByPlan: false });
+    expect(drifted.counts).toMatchObject({ driftDeleted: 1, driftDeletedNotRecreated: 1 });
+    const markdown = renderMarkdown(drifted);
+    expect(markdown).not.toContain('### ⚠️');
+    expect(markdown).toContain(
+      '<summary>1 resource deleted outside Terraform that the plan does not recreate</summary>'
+    );
+    expect(markdown).toContain('`aws_iam_role_policy_attachment.worker_logs`');
+    expect(markdown).toContain('1 deleted outside Terraform, not recreated');
+  });
+
+  it('treats every deletion as recreated when the plan has no resource_changes', () => {
+    const result = summarizePlan(
+      {
+        ...PLAN_ENVELOPE,
+        resource_drift: [resource('aws_db_instance.a', ['delete'], { before: { name: 'a' } })],
+      },
+      rules
+    );
+    expect(result.drift[0]).toMatchObject({ recreatedByPlan: true, tier: 'medium' });
+  });
+
+  it('ignores attachment_count and log resource policy schema additions in drift', () => {
     const result = summarize([], {
-      resource_drift: [resource('aws_instance.a', ['delete'], { before: { ami: 'a' } })],
+      resource_drift: [
+        resource('aws_iam_policy.a', ['update'], {
+          before: { attachment_count: 1 },
+          after: { attachment_count: 0 },
+        }),
+        resource('aws_cloudwatch_log_resource_policy.a', ['update'], {
+          before: { policy_scope: null, resource_arn: null, revision_id: null },
+          after: { policy_scope: 'ACCOUNT', resource_arn: 'x', revision_id: 'y' },
+        }),
+        resource('aws_lambda_permission.a', ['update'], {
+          before: { revision_id: null },
+          after: { revision_id: 'y' },
+        }),
+      ],
     });
-    expect(result.risk).toBe('low');
+    expect(result.counts.driftNoise).toBe(2);
+    expect(result.drift.map(({ address }) => address)).toEqual(['aws_lambda_permission.a']);
+  });
+
+  it('accepts extra per-type drift noise attributes from a rules file', () => {
+    const custom = compileRules(
+      mergeRules(loadRules(), {
+        driftNoiseAttributesByType: { aws_lambda_permission: ['revision_id'] },
+      })
+    );
+    const result = summarizePlan(
+      {
+        ...PLAN_ENVELOPE,
+        resource_changes: [],
+        resource_drift: [
+          resource('aws_lambda_permission.a', ['update'], {
+            before: { revision_id: null },
+            after: { revision_id: 'y' },
+          }),
+        ],
+      },
+      custom
+    );
+    expect(result.counts.driftNoise).toBe(1);
   });
 
   it('lists background drift separately and counts ignored noise in the verdict', () => {
@@ -1254,7 +1326,7 @@ describe('verdict and report safety', () => {
   it('summarizes updates, moves, deletions, and background drift in one line', () => {
     const markdown = renderMarkdown(summarizePlan(prodPlan, rules));
     expect(markdown).toContain(
-      '2 updates · 2 moved · 1 imported · 1 tags only · 1 deleted outside Terraform · 2 background drift ignored'
+      '2 updates · 2 moved · 1 imported · 1 tags only · 1 deleted outside Terraform, not recreated · 2 background drift ignored'
     );
   });
 

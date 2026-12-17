@@ -13,6 +13,11 @@ All notable changes to the `summarize-tf-plan` action are documented in this fil
   `forced by: ami`, or `reverts drift`, and names each changed attribute once.
 - The findings table shows each address on several lines: the resource (`type.name`) first, then
   each module it sits in, innermost first. The JSON keeps the full address.
+- A resource deleted outside Terraform raises the risk only when the plan recreates it. One the plan
+  does not recreate, usually because the configuration no longer declares it, is listed apart and
+  counted as "deleted outside Terraform, not recreated".
+- Drift ignores `attachment_count`, and `policy_scope`, `resource_arn`, and `revision_id` on
+  `aws_cloudwatch_log_resource_policy`, which the AWS provider 6.x adds.
 - `classifyValues` is on by default, so a security or destination attribute that moves to another
   AWS account is labeled `changes-aws-account` without a rules file. No account ID is reported.
 
@@ -20,7 +25,9 @@ All notable changes to the `summarize-tf-plan` action are documented in this fil
 
 - Each finding gains `notes`, the short tags the Change column shows, each with the attributes it
   is about. `reasons` keeps the same as sentences.
-- Each `drift` entry gains `revertedByPlan`, and `counts` gains `driftReverted`.
+- Each `drift` entry gains `revertedByPlan` and `recreatedByPlan`, and `counts` gains
+  `driftReverted` and `driftDeletedNotRecreated`.
+- `driftNoiseAttributesByType`: drift noise attributes for one type, keyed by type.
 
 ## 1.1.0
 
