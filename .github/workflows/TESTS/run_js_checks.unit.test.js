@@ -87,6 +87,17 @@ describe('run_js_checks nested package install', () => {
     expect(result.stdout).toContain('lambdas/a');
   });
 
+  test('installs a directory whose name starts with a hyphen', () => {
+    const result = install({
+      'package.json': '{}',
+      '-pkg/package.json': '{}',
+      '-pkg/package-lock.json': '{}',
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.calls).toEqual(['-pkg:ci --ignore-scripts:token=test-token']);
+  });
+
   test('succeeds without installing when there are no nested packages', () => {
     const result = install({ 'package.json': '{}', 'package-lock.json': '{}' });
 
@@ -112,7 +123,7 @@ describe('run_js_checks nested package install', () => {
     const result = install(monorepo, { failIn: 'a' });
 
     expect(result.status).toBe(1);
-    expect(result.stdout).toContain('::error::npm ci failed in lambdas/a');
+    expect(result.stdout).toContain('::error::Installing lambdas/a failed');
     expect(result.calls).toHaveLength(1);
   });
 });

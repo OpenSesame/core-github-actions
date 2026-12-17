@@ -101,7 +101,7 @@ jobs:
               fi
             done
             if [[ "$found" == false ]]; then
-              echo "::warning::Skipping $dir: it has a package.json but no tracked package-lock.json, so npm ci can't install it."
+              echo "::warning::Skipping $dir: it has a package.json but no tracked package-lock.json, so it can't be installed."
             fi
           done
 
@@ -111,11 +111,17 @@ jobs:
           fi
           echo "::endgroup::"
 
+          install_nested() {
+            local directory=$1
+            cd "./$directory"
+            npm ci --ignore-scripts
+          }
+
           for dir in "${lock_dirs[@]}"; do
-            echo "::group::npm ci in $dir"
-            if ! (cd "$dir" && npm ci --ignore-scripts); then
+            echo "::group::Install $dir"
+            if ! (install_nested "$dir"); then
               echo "::endgroup::"
-              echo "::error::npm ci failed in $dir"
+              echo "::error::Installing $dir failed"
               exit 1
             fi
             echo "::endgroup::"
