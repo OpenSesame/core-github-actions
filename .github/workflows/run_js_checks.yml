@@ -84,6 +84,7 @@ jobs:
             case "$file" in
               */package-lock.json) lock_dirs+=("${file%/*}") ;;
               */package.json) manifest_dirs+=("${file%/*}") ;;
+              *) ;;
             esac
           done < <(git ls-files -z)
 
