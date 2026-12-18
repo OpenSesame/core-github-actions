@@ -8,6 +8,16 @@ on:
         type: string
         required: false
         default: ''
+      install-nested-packages:
+        description: Also run npm ci in every other directory with a tracked package-lock.json, so ESLint can resolve each package's types; every directory with a package.json needs a lockfile
+        type: boolean
+        required: false
+        default: false
+      node-max-old-space-size:
+        description: Node heap limit in MB for the Lint step only (sets --max-old-space-size), for type-aware ESLint that runs out of memory; a positive integer, or empty for Node's default
+        type: string
+        required: false
+        default: ''
     secrets:
       ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN:
         description: Read-only token for the org's GitHub Packages npm registry, needed when the repository depends on private @opensesame packages
@@ -54,6 +64,7 @@ jobs:
           cache: npm
           registry-url: https://npm.pkg.github.com
           scope: '@opensesame'
+          cache-dependency-path: ${{ inputs.install-nested-packages && '**/package-lock.json' || 'package-lock.json' }}
 
       - name: Install dependencies
         id: install
@@ -61,14 +72,78 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN }}
         run: npm ci --ignore-scripts
 
+      - name: Install nested packages
+        id: install-nested
+        if: ${{ inputs.install-nested-packages && steps.install.outcome == 'success' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.ORG_GITHUB_PACKAGES_READ_ONLY_TOKEN }}
+        run: |
+          excluded='(^|/)(\.core-services|node_modules|\.terraform|dist|build|coverage|vendor)/'
+
+          lock_dirs=()
+          manifest_dirs=()
+          while IFS= read -r -d '' file; do
+            if [[ "$file" =~ $excluded ]]; then
+              continue
+            fi
+            case "$file" in
+              */package-lock.json) lock_dirs+=("${file%/*}") ;;
+              */package.json) manifest_dirs+=("${file%/*}") ;;
+              *) ;;
+            esac
+          done < <(git ls-files -z)
+
+          for dir in "${manifest_dirs[@]}"; do
+            found=false
+            for lock_dir in "${lock_dirs[@]}"; do
+              if [[ "$lock_dir" == "$dir" ]]; then
+                found=true
+              fi
+            done
+            if [[ "$found" == false ]]; then
+              echo "::warning::Skipping $dir: it has a package.json but no tracked package-lock.json, so it can't be installed."
+            fi
+          done
+
+          echo "::group::Nested packages: ${#lock_dirs[@]} directories"
+          if (( ${#lock_dirs[@]} > 0 )); then
+            printf '%s\n' "${lock_dirs[@]}"
+          fi
+          echo "::endgroup::"
+
+          install_nested() {
+            local directory=$1
+            cd "./$directory" && npm ci --ignore-scripts
+          }
+
+          for dir in "${lock_dirs[@]}"; do
+            echo "::group::Install $dir"
+            if ! (install_nested "$dir"); then
+              echo "::endgroup::"
+              echo "::error::Installing $dir failed"
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+
       - name: Lint
         id: lint
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run lint:js
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.install-nested.outcome != 'failure' }}
+        env:
+          MAX_OLD_SPACE_SIZE: ${{ inputs.node-max-old-space-size }}
+        run: |
+          if [[ -n "$MAX_OLD_SPACE_SIZE" ]]; then
+            if [[ ! "$MAX_OLD_SPACE_SIZE" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::node-max-old-space-size must be a positive integer number of MB, got '$MAX_OLD_SPACE_SIZE'."
+              exit 1
+            fi
+            export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$MAX_OLD_SPACE_SIZE"
+          fi
+          npm run lint:js
 
       - name: Check formatting
         id: format
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.install-nested.outcome != 'failure' }}
         run: npm run format:prettier
 
       - name: Count baselined issues
