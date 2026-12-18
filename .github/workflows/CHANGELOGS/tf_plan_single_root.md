@@ -2,6 +2,18 @@
 
 All notable changes to the **tf_plan_single_root** reusable workflow are documented in this file.
 
+## 1.4.0
+
+### Added
+
+- `artifact-suffix` input, empty by default. When set, it is added to the plan and plan risk
+  artifact names, as `terraform-plan-<environment>-<suffix>` and
+  `terraform-plan-risk-<environment>-<suffix>`, so a caller that plans two roots for the same
+  environment in one run no longer uploads two artifacts with the same name. Characters that
+  aren't letters, digits, `.`, `_` or `-` become `-`. Without it the names are unchanged.
+- `plan-risk-artifact-name` output with the plan risk artifact's name. Empty when `summarize-risk`
+  is `false`.
+
 ## 1.3.0
 
 ### Changed

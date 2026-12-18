@@ -78,9 +78,10 @@ plan shows changed package hashes for that code, since it doesn't contain the re
 | `build-artifact-directory`          | No       |         | Newline-separated directories to create before planning, as paths relative to `terraform-root`; `..` may leave it     |
 | `detect-build-artifact-directories` | No       | `true`  | Create the missing build artifact directories that the Terraform references; see [above](#build-artifact-directories) |
 | `summarize-risk`                    | No       | `true`  | Add a plan risk summary to the job summary and upload `terraform-plan-risk-<environment>`; see [below](#plan-risk)    |
+| `artifact-suffix`                   | No       |         | Suffix for both artifact names, to plan two roots for one environment; see [below](#artifact-names)                   |
 
-Outputs: `plan-artifact-name` (empty unless `write-artifact` is `true`) and `plan-risk` (see
-[below](#plan-risk)). Terraform gets no GitHub token.
+Outputs: `plan-artifact-name` (empty unless `write-artifact` is `true`), `plan-risk` and
+`plan-risk-artifact-name` (see [below](#plan-risk)). Terraform gets no GitHub token.
 
 ## Plan risk
 
@@ -92,14 +93,21 @@ of a replace, or a replace of a stateful resource, is `high`.
 
 - `plan-risk` is that rating. It is `unknown` when the plan couldn't be assessed, and empty when
   `summarize-risk` is `false`.
-- The `terraform-plan-risk-<environment>` artifact holds `tfplan-risk.json`, the machine-readable
-  result a merge gate can read. It lists resource addresses, which can include `for_each` keys, but
-  no attribute values.
+- The `terraform-plan-risk-<environment>` artifact, named in the `plan-risk-artifact-name` output,
+  holds `tfplan-risk.json`, the machine-readable result a merge gate can read. It lists resource
+  addresses, which can include `for_each` keys, but no attribute values.
 - It is advisory. The steps use `continue-on-error`, so a failure to render or summarize the plan
   never fails the job. The plan JSON, which holds secret values, stays in the runner's temp directory
   and is deleted at the end of the job.
-- Artifact names are per environment, like `write-artifact`, so don't call this workflow twice for
-  one environment in the same run without setting `summarize-risk` to `false` on one of them.
+
+## Artifact names
+
+The plan artifact is `terraform-plan-<environment>` and the plan risk artifact is
+`terraform-plan-risk-<environment>`. A caller that plans more than one root for the same environment
+in one run, such as `terraform/dev/application` and `terraform/dev/static`, must give each call a
+different `artifact-suffix`, or the uploads collide. With `artifact-suffix: static` the names are
+`terraform-plan-dev-static` and `terraform-plan-risk-dev-static`. Characters other than letters,
+digits, `.`, `_` and `-` become `-`, so a root path such as `terraform/dev/static` also works.
 
 ## Contribution
 

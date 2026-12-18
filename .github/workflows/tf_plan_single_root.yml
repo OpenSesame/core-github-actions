@@ -44,9 +44,13 @@ on:
         type: boolean
         default: true
       summarize-risk:
-        description: Add a risk summary of the plan to the job summary and upload it as the terraform-plan-risk-<environment> artifact. Advisory, it never fails the job, (default - true)
+        description: Add a risk summary of the plan to the job summary and upload it as the terraform-plan-risk-<environment>[-<artifact-suffix>] artifact. Advisory, it never fails the job, (default - true)
         type: boolean
         default: true
+      artifact-suffix:
+        description: Optional suffix for the plan and plan risk artifact names, such as "static", so a caller that plans more than one root for the same environment in one run gets distinct artifacts. Characters other than letters, digits, ".", "_" and "-" become "-". Empty keeps the names terraform-plan-<environment> and terraform-plan-risk-<environment>, (default - empty)
+        type: string
+        default: ''
     secrets:
       ORG_READ_ONLY_SSH_KEY:
         required: true
@@ -59,6 +63,9 @@ on:
       plan-risk:
         description: the highest risk tier of the plan (none, low, medium, high, or unknown when it could not be assessed), empty if summarize-risk is false
         value: ${{ jobs.plan.outputs.plan-risk }}
+      plan-risk-artifact-name:
+        description: the name the plan risk artifact is uploaded under when the risk summary succeeds, empty if summarize-risk is false
+        value: ${{ jobs.plan.outputs.plan-risk-artifact-name }}
 
 concurrency:
   group: ${{ inputs.with-lock && format('{0}-{1}-TF-Validate-Plan', github.repository, inputs.environment) || format('{0}-{1}-TF-Validate-Plan-{2}-{3}-{4}', github.repository, inputs.environment, github.run_id, inputs.terraform-root, inputs.terraform-workspace) }}
@@ -81,8 +88,9 @@ jobs:
       run:
         working-directory: ${{ inputs.terraform-root }}
     outputs:
-      plan-artifact-name: ${{ steps.set-plan-artifact-name.outputs.artifact-name }}
+      plan-artifact-name: ${{ steps.set-artifact-names.outputs.plan-artifact-name }}
       plan-risk: ${{ inputs.summarize-risk && (steps.summarize-risk.outputs.risk || 'unknown') || '' }}
+      plan-risk-artifact-name: ${{ steps.set-artifact-names.outputs.risk-artifact-name }}
 
     steps:
       - name: Get role ARN
@@ -311,19 +319,31 @@ jobs:
           PLAN_JSON: ${{ runner.temp }}/tfplan.json
         run: rm -f -- "$PLAN_JSON"
 
-      - name: Set plan artifact name
-        id: set-plan-artifact-name
-        if: ${{ inputs.write-artifact }}
+      - name: Set artifact names
+        id: set-artifact-names
+        if: ${{ inputs.write-artifact || inputs.summarize-risk }}
         env:
           TF_ENVIRONMENT: ${{ inputs.environment }}
-        run: echo "artifact-name=terraform-plan-${TF_ENVIRONMENT}" >> "$GITHUB_OUTPUT"
+          ARTIFACT_SUFFIX: ${{ inputs.artifact-suffix }}
+          WRITE_ARTIFACT: ${{ inputs.write-artifact }}
+          SUMMARIZE_RISK: ${{ inputs.summarize-risk }}
+        run: |
+          # Artifact names can't contain " : < > | * ? \ / or line breaks; keep a safe set.
+          SUFFIX=$(printf '%s' "$ARTIFACT_SUFFIX" | tr -c 'A-Za-z0-9._-' '-')
+          NAME_END="${TF_ENVIRONMENT}${SUFFIX:+-$SUFFIX}"
+          if [ "$WRITE_ARTIFACT" = 'true' ]; then
+            echo "plan-artifact-name=terraform-plan-${NAME_END}" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$SUMMARIZE_RISK" = 'true' ]; then
+            echo "risk-artifact-name=terraform-plan-risk-${NAME_END}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload plan artifact
         id: plan-artifact
         if: ${{ inputs.write-artifact }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.set-plan-artifact-name.outputs.artifact-name }}
+          name: ${{ steps.set-artifact-names.outputs.plan-artifact-name }}
           path: ${{ inputs.terraform-root }}/tfplan.txt
 
       - name: Upload plan risk artifact
@@ -331,5 +351,5 @@ jobs:
         continue-on-error: true # the risk summary is advisory
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: terraform-plan-risk-${{ inputs.environment }}
+          name: ${{ steps.set-artifact-names.outputs.risk-artifact-name }}
           path: ${{ steps.summarize-risk.outputs.risk-json-path }}
