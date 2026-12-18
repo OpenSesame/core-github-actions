@@ -12,6 +12,7 @@ const createScript = extractRunScript(
   'plan',
   'Create build artifact directories'
 );
+const namesScript = extractRunScript('tf_plan_single_root.yml', 'plan', 'Set artifact names');
 
 const gitignore = 'dist\n.terraform\n';
 const placeholder = '.terraform-plan-placeholder';
@@ -350,5 +351,41 @@ describe('tf_plan_single_root Create build artifact directories', () => {
       `lambdas/b/dist/${placeholder}`,
       'lambdas/built/dist/index.js',
     ]);
+  });
+});
+
+describe('tf_plan_single_root Set artifact names', () => {
+  const names = env =>
+    runScript(namesScript, {
+      env: { TF_ENVIRONMENT: 'dev', WRITE_ARTIFACT: 'true', SUMMARIZE_RISK: 'true', ...env },
+    });
+
+  test('keeps the per-environment names when there is no suffix', () => {
+    const result = names({ ARTIFACT_SUFFIX: '' });
+
+    expect(result.status).toBe(0);
+    expect(result.outputs).toEqual({
+      'plan-artifact-name': 'terraform-plan-dev',
+      'risk-artifact-name': 'terraform-plan-risk-dev',
+    });
+  });
+
+  test('appends the suffix and replaces characters artifact names cannot hold', () => {
+    const result = names({ ARTIFACT_SUFFIX: 'terraform/dev/static:a*b' });
+
+    expect(result.status).toBe(0);
+    expect(result.outputs).toEqual({
+      'plan-artifact-name': 'terraform-plan-dev-terraform-dev-static-a-b',
+      'risk-artifact-name': 'terraform-plan-risk-dev-terraform-dev-static-a-b',
+    });
+  });
+
+  test('sets only the names for the artifacts the caller asked for', () => {
+    expect(names({ ARTIFACT_SUFFIX: 'static', WRITE_ARTIFACT: 'false' }).outputs).toEqual({
+      'risk-artifact-name': 'terraform-plan-risk-dev-static',
+    });
+    expect(names({ ARTIFACT_SUFFIX: 'static', SUMMARIZE_RISK: 'false' }).outputs).toEqual({
+      'plan-artifact-name': 'terraform-plan-dev-static',
+    });
   });
 });
