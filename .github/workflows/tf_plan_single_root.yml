@@ -95,7 +95,7 @@ jobs:
     steps:
       - name: Get role ARN
         id: get-role-arn
-        uses: OpenSesame/gha-oidc-access/get-role-arn@42e851ba54935047834bc50a3e2de800cc4952b9 # v2.0.2
+        uses: OpenSesame/gha-oidc-access/get-role-arn@6407c925f063e53a3e92587ae7dc51e11242012a # v2.0.3
         with:
           domain: ${{ inputs.oidc-domain }}
           env: ${{ inputs.environment }}

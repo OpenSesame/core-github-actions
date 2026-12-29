@@ -6,6 +6,14 @@ this file.
 > **Deprecated:** replaced by [`tf_plan_single_root`](tf_plan_single_root.md). Only security
 > fixes, such as 1.0.1, are released.
 
+## 1.0.2
+
+### Fixed
+
+- Bumped `OpenSesame/gha-oidc-access/get-role-arn` from `v2.0.2` to `v2.0.3`. `v2.0.2` runs
+  `actions/checkout@v6` by tag inside, so the sign-in step fails in any repository that requires
+  actions to be pinned to a full-length commit SHA. `v2.0.3` pins that checkout (MP-1717).
+
 ## 1.0.1
 
 ### Fixed

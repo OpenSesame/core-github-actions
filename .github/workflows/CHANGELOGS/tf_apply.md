@@ -2,6 +2,14 @@
 
 All notable changes to the **tf_apply** reusable workflow are documented in this file.
 
+## 0.4.1
+
+### Fixed
+
+- Bumped `OpenSesame/gha-oidc-access/get-role-arn` from `v2.0.2` to `v2.0.3`. `v2.0.2` runs
+  `actions/checkout@v6` by tag inside, so the sign-in step fails in any repository that requires
+  actions to be pinned to a full-length commit SHA. `v2.0.3` pins that checkout (MP-1717).
+
 ## 0.4.0
 
 ### Changed
